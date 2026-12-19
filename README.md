@@ -1,0 +1,41 @@
+# deepscout
+
+Private deep-search engine for Aman's agent VMs: surface web (SearXNG over WARP) and onion sites (Tor), with
+every note checked against a word-for-word quote and every run re-checked on the host before anything uses it.
+
+Used by [cachyos-replica](https://github.com/aman696/cachyos-replica) as a git submodule at `search/`, and meant to
+become the search part of Aman's own agent harness.
+
+## Parts
+
+| File | What it does |
+|---|---|
+| `scout.py` | script scout: plan, search, read, note (with quotes), check support, find gaps, report |
+| `agent_scout.py` | agent scout: the model picks every step (search / open / more / note / finish), no execution power |
+| `engines.py`, `engines/` | engine plug-ins: one folder per engine with `engine.toml` + `parse.py` |
+| `gate.py` | host-side check of a run: schema, caps, quotes, stop-list, block-list; makes reports inert |
+| `blocklist.txt` | Aman's own block patterns (`[category] regex` per line); the child-abuse list in `scout.py` is fixed |
+| `research.py` | cachy integration: scout VM, gate, approval, no-network builder VM (`cachy-research`) |
+| `bench_s6.py`, `eval/` | evaluation runs over the 40 questions |
+| `searxng/` | install and start scripts for the SearXNG VM |
+| `docs/` | to-do list and the v2 plan |
+
+## Engines
+
+| Engine | Kind | Filters abuse itself |
+|---|---|---|
+| searxng | surface web (own VM, WARP) | n/a |
+| ahmia | onion | yes |
+| vormweb | onion | yes (risky sites skipped) |
+| tor66 | onion | no |
+| onionland | onion | no (ads skipped) |
+| excavator | onion | no (session cookies, redirect followed) |
+
+## Tests
+
+    python3 -I -B tests/test_search.py
+
+Python 3.11+ only, no other packages. `research.py` needs cachyos-replica around it (set `CACHY_REPO` if deepscout is
+not checked out at `cachyos-replica/search`).
+
+Not licensed for public use; private repository.

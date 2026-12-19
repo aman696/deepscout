@@ -13,7 +13,7 @@ import argparse, hashlib, importlib.util, json, os, re, shutil, signal, socket, 
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-TOP = HERE.parent
+TOP = Path(os.environ.get('CACHY_REPO', HERE.parent))      # deepscout sits at search/ inside cachyos-replica (git submodule)
 CACHY = [sys.executable, '-I', '-B', str(TOP / 'm5' / 'cachy.py')]
 HOME = Path(os.environ.get('CACHY_RESEARCH_HOME', '/mnt/shared/AI/vm/cachy-research'))
 JOBS = Path(os.environ.get('CACHY_RESEARCH_JOBS', '/mnt/shared/AI/vm/cachy-research-jobs'))
