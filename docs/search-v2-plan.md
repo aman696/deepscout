@@ -1,6 +1,12 @@
 # Search v2: a research engine for Aman's own harness
 
-Status: **plan**, 2026-12-19. Nothing here is built yet. Pi is only a stand-in harness. Aman will build his own harness, and the search and research engine moves into it. This plan therefore splits the searcher into a **harness-independent engine** with a small, stable tool interface, and lists what to improve inside it, in priority order.
+Status: **plan**, 2026-12-19, **partly built the same day**: parallel engine search, page prefetch, trafilatura
+cleaning, a small reranker (MiniLM-L-6), Ahmia freshness, report check, source tags, cross-site confirmation and answer
+keys are done (see `docs/search-todo.md` and `HANDOFF.md`). Still open from this plan: the tool interface for Aman's
+harness (search/open/read/find/note/check/report_check/status as one package), the per-run passage index (FTS5/BM25),
+query expansion and languages, archive fallback, native tool calling.
+
+Original text follows. Pi is only a stand-in harness. Aman will build his own harness, and the search and research engine moves into it. This plan therefore splits the searcher into a **harness-independent engine** with a small, stable tool interface, and lists what to improve inside it, in priority order.
 
 ## 1. Where we are (measured)
 
