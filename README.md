@@ -6,6 +6,8 @@ every note checked against a word-for-word quote and every run re-checked on the
 Used by [cachyos-replica](https://github.com/aman696/cachyos-replica) as a git submodule at `search/`, and meant to
 become the search part of Aman's own agent harness.
 
+Next agent: start with [HANDOFF.md](HANDOFF.md).
+
 ## Parts
 
 | File | What it does |
