@@ -1,0 +1,8 @@
+name = "securedrop"
+description = "Official SecureDrop Directory JSON API (Freedom of the Press Foundation): fetched once with no query string sent, filtered locally, returns verified newsroom v3 .onion services."
+kind = "onion"
+network = "tor"
+search_url = "https://securedrop.org/api/v1/directory/"
+max_results = 15
+filtered = true
+static = true

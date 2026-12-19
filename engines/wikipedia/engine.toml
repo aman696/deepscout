@@ -1,0 +1,7 @@
+name = "wikipedia"
+description = "Official Wikipedia MediaWiki API (JSON): clean encyclopedic summaries and URLs with zero HTML scraping noise. Usable in both WARP and Tor modes."
+kind = "web"
+network = "warp"
+search_url = "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={q}&format=json&utf8=1&srlimit=10"
+max_results = 10
+filtered = true

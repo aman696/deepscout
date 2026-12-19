@@ -13,7 +13,7 @@ from pathlib import Path
 
 class Extras:
     def __init__(self, folder, site=None):
-        self.folder = Path(folder); self.status = {}; self.trafilatura = None; self.rr = None
+        self.folder = Path(folder); self.status = {}; self.trafilatura = None; self.rr = None; self.pdf = None
         wheels = sorted((self.folder / 'wheels').glob('*.whl')) if (self.folder / 'wheels').is_dir() else []
         if not wheels: self.status['extras'] = 'not imported'; return
         site = Path(site or os.environ.get('DEEPSCOUT_SITE', '/tmp/deepscout-site')).resolve()
@@ -33,8 +33,17 @@ class Extras:
             import trafilatura
             self.trafilatura = trafilatura; self.status['cleaner'] = 'trafilatura ' + getattr(trafilatura, '__version__', '?')
         except Exception as x: self.status['cleaner'] = f'failed: {x.__class__.__name__}: {str(x)[:200]}'
+        try:
+            import pypdfium2
+            self.pdf = pypdfium2; self.status['pdf'] = 'pypdfium2 ' + getattr(getattr(pypdfium2, 'version', None), 'PYPDFIUM_INFO', '?')
+        except Exception as x: self.status['pdf'] = f'none'
+        # Prefer an explicitly mounted multilingual reranker disk image (e.g. bge-m3-int8.img) when present.
+        ext_model = Path(os.environ['DEEPSCOUT_MODEL_DIR']) if os.environ.get('DEEPSCOUT_MODEL_DIR') else None
         models = self.folder / 'models'
-        model = next((d for d in sorted(models.iterdir()) if (d / 'model_int8.onnx').is_file()), None) if models.is_dir() else None
+        if ext_model and (ext_model / 'model_int8.onnx').is_file():
+            model = ext_model
+        else:
+            model = next((d for d in sorted(models.iterdir()) if (d / 'model_int8.onnx').is_file()), None) if models.is_dir() else None
         if model is None: self.status['reranker'] = 'none'; return
         try:
             t = time.monotonic(); self.rr = Reranker(model)
@@ -47,6 +56,43 @@ class Extras:
         try:
             return self.trafilatura.extract(html, url=url, favor_recall=True, include_comments=False, include_tables=True,
                                             include_links=False, include_images=False, deduplicate=True)
+        except Exception: return None
+
+    def extract_pdf(self, data, max_pages=30, max_chars=80000):
+        """Extract plain text from raw PDF bytes using pypdfium2 (CPU only, capped), or None."""
+        if not self.pdf or not data: return None
+        doc = None
+        try:
+            doc = self.pdf.PdfDocument(data)
+            parts, total = [], 0
+            for i in range(min(len(doc), max_pages)):
+                page = doc[i]
+                tp = page.get_textpage()
+                txt = (tp.get_text_range() or '').strip()
+                tp.close(); page.close()
+                if txt:
+                    parts.append(txt); total += len(txt)
+                    if total >= max_chars: break
+            return '\n\n'.join(parts)[:max_chars] if parts else None
+        except Exception:
+            return None
+        finally:
+            if doc is not None:
+                try: doc.close()
+                except Exception: pass
+
+    def extract_meta(self, html, url=None):
+        """Extract main text + {date, author, language, title} via trafilatura (JSON output), or None."""
+        if not self.trafilatura: return None
+        try:
+            import json
+            raw = self.trafilatura.extract(html, url=url, favor_recall=True, include_comments=False, include_tables=True,
+                                           include_links=False, include_images=False, deduplicate=True,
+                                           output_format='json', with_metadata=True)
+            if not raw: return None
+            d = json.loads(raw)
+            return dict(text=d.get('text') or '', date=d.get('date') or '', author=d.get('author') or '',
+                        lang=d.get('language') or '', title=d.get('title') or '')
         except Exception: return None
 
 

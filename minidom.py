@@ -42,15 +42,30 @@ class Node:
 
     def text(self, sep=' '):
         parts = []
+        def need_space():
+            return bool(parts) and not parts[-1][-1:].isspace()
         def walk(n):
             for c in n.children:
-                if isinstance(c, str): parts.append(c)
+                if isinstance(c, str):
+                    if c and not c[:1].isspace() and c[:1] not in '.,;:!?)]}' and parts and not parts[-1][-1:].isspace() and parts[-1][-1:] not in '([{':
+                        if parts[-1] == '\x00': parts[-1] = ' '
+                    elif parts and parts[-1] == '\x00':
+                        parts.pop()
+                    parts.append(c)
                 elif c.tag not in SKIP_TEXT:
-                    if c.tag in BLOCK: parts.append('\n')
-                    walk(c)
-                    if c.tag in BLOCK: parts.append('\n')
+                    if c.tag in BLOCK:
+                        if parts and parts[-1] == '\x00': parts.pop()
+                        parts.append('\n')
+                        walk(c)
+                        if parts and parts[-1] == '\x00': parts.pop()
+                        parts.append('\n')
+                    else:
+                        if need_space(): parts.append('\x00')
+                        walk(c)
+                        if need_space(): parts.append('\x00')
         walk(self)
-        lines = [' '.join(l.split()) for l in ''.join(parts).split('\n')]
+        cleaned = ''.join(p for p in parts if p != '\x00')
+        lines = [' '.join(l.split()) for l in cleaned.split('\n')]
         return '\n'.join(l for l in lines if l) if sep == '\n' else ' '.join(' '.join(lines).split())
 
 

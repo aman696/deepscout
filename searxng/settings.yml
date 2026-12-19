@@ -22,3 +22,34 @@ outgoing:
       - http://127.0.0.1:3128
 valkey:
   url: false
+
+# Tuned 2026-12-19 from live WARP audit inside the searxng VM:
+# Default `general` relied only on duckduckgo (CAPTCHA) + google cse (suspended 429) -> 0 results on q08-plain!
+# Enable the 5 fast working general engines; disable engines blocked/rate-limited on Cloudflare WARP.
+engines:
+  - name: brave
+    disabled: false
+  - name: startpage
+    disabled: false
+  - name: wikipedia
+    disabled: false
+  - name: mojeek
+    disabled: false
+  - name: yahoo
+    disabled: false
+  - name: duckduckgo
+    disabled: false   # keep as opportunistic backup (sometimes works, sometimes CAPTCHAs)
+  - name: google
+    disabled: true
+  - name: google cse
+    disabled: true
+  - name: google news
+    disabled: true
+  - name: google scholar
+    disabled: true
+  - name: qwant
+    disabled: true
+  - name: reuters
+    disabled: true
+  - name: openairedatasets
+    disabled: true

@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 FILES = {'dossier.jsonl': 5 * 2**20, 'searches.jsonl': 10 * 2**20, 'pages.jsonl': 5 * 2**20, 'report.md': 512 * 2**10,
-         'run.json': 2**20, 'transcript.jsonl': 40 * 2**20}
+         'run.json': 2**20, 'transcript.jsonl': 40 * 2**20, 'snapshots.jsonl': 20 * 2**20}
 CTRL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
 B64 = re.compile(r'[A-Za-z0-9+/=_-]{200,}')
 MAGIC = re.compile(r'\x7fELF|This program cannot be run in DOS mode|^#!\s*/|PK\x03\x04|%PDF-')
@@ -22,7 +22,7 @@ NOTE_KEYS = {'id': int, 'claim': str, 'quote': str, 'url': str, 'title': str, 'p
              'label': str, 'net': str, 'round': int, 'verified': bool}
 # The content stop-list is enforced here too: the scout VM is untrusted, so its own filter is not enough.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from scout import blocked          # noqa: E402  (host copies of scout.py and blocklist.txt, not the VM's)
+from scout import blocked, norm    # noqa: E402  (host copies of scout.py and blocklist.txt, not the VM's)
 CAPS = {'claim': 2000, 'quote': 4000, 'url': 2000, 'title': 300}
 _SRC = Path(__file__).resolve().parent / 'sources.toml'
 SOURCES = tomllib.loads(_SRC.read_text()) if _SRC.exists() else {}
@@ -55,6 +55,7 @@ def cross_check(notes):
         others = set()
         for m, h2, b, nb, tb in tt:
             if h2 == h or len(a) < 3 or len(b) < 3: continue
+            if n.get('page_sha256') and n.get('page_sha256') == m.get('page_sha256'): continue   # mirrored page is not independent confirmation
             inter = len(a & b)
             # same key words AND the same names/numbers: "Guardian runs X" does not confirm "ProPublica runs X"
             if inter >= 3 and inter / min(len(a), len(b)) >= 0.6 and all(x in tb for x in na) and all(x in ta for x in nb): others.add(h2)
@@ -63,11 +64,30 @@ def cross_check(notes):
 
 
 NAME = re.compile(r"(?<![\w-])([A-Z][A-Za-z0-9&'.-]{2,}|\d[\d,.]*\d|\d)")
+NEG_RE = re.compile(r"\b(not|never|no|none|cannot|can't|doesn't|don't|didn't|won't|isn't|aren't|wasn't|weren't|without|unavailable|forbidden)\b", re.I)
+
+
+def find_contradictions(notes):
+    """Flag pairs of notes sharing key terms/entities where one asserts a negation and the other does not."""
+    tt = [(n, urlsplit(n['url']).hostname, terms(n['claim']), bool(NEG_RE.search(n['claim']))) for n in notes]
+    out, seen = [], set()
+    for i, (n, h, a, neg_a) in enumerate(tt):
+        for j in range(i + 1, len(tt)):
+            m, h2, b, neg_b = tt[j]
+            if neg_a == neg_b or len(a) < 3 or len(b) < 3: continue
+            inter = len(a & b)
+            if inter >= 3 and inter / min(len(a), len(b)) >= 0.6:
+                pair = (n['id'], m['id'])
+                if pair not in seen:
+                    seen.add(pair)
+                    out.append(dict(notes=[f'n{n["id"]}', f'n{m["id"]}'], sites=[h, h2],
+                                    claims=[n['claim'][:200], m['claim'][:200]]))
+    return out
 
 
 def report_check(report, notes, question=''):
-    """Sentences of the report that state facts without a citation, or that name things (names, numbers) found in none
-    of the notes they cite. A cheap host-side check: it flags sentences for Aman to look at, it does not change them."""
+    """Sentences of the report that state facts without a citation, name things missing from the cited notes,
+    or flip negation polarity relative to every note they cite."""
     by_id = {f'n{n["id"]}': n for n in notes}
     q = str(question).lower(); issues = []
     for raw in re.split(r'(?<=[.!?])\s+|\n+', report):
@@ -80,9 +100,12 @@ def report_check(report, notes, question=''):
         if not cites:
             if found: issues.append(dict(why='no citation', sentence=sent[:400]))
             continue
-        known = ' '.join(f"{by_id[c]['claim']} {by_id[c]['quote']} {by_id[c]['title']} {by_id[c]['url']}" for c in cites if c in by_id).lower()
+        cited = [by_id[c] for c in cites if c in by_id]
+        known = ' '.join(f"{n['claim']} {n['quote']} {n['title']} {n['url']}" for n in cited).lower()
         missing = sorted({w for w in found if w.lower() not in known and w.lower() not in q})
         if missing: issues.append(dict(why='not in the cited notes', sentence=sent[:400], terms=missing[:10]))
+        elif cited and bool(NEG_RE.search(plain)) != any(bool(NEG_RE.search(f"{n['claim']} {n['quote']}")) for n in cited) and bool(NEG_RE.search(plain)):
+            issues.append(dict(why='negation not in cited notes', sentence=sent[:400]))
     return issues
 
 
@@ -126,12 +149,26 @@ def gate(raw, out=None):
         if p.stat().st_size > cap: res['files'][name] = f'over {cap} bytes'; res['ok'] = False; continue
         res['files'][name] = p.stat().st_size
     if res['unexpected']: res['ok'] = False
+    snapshots = {}
+    if isinstance(res['files'].get('snapshots.jsonl'), int):
+        for line in (raw / 'snapshots.jsonl').read_text('utf-8', 'replace').splitlines():
+            if not line.strip(): continue
+            try:
+                sn = json.loads(line)
+                if isinstance(sn, dict) and isinstance(sn.get('page_sha256'), str) and isinstance(sn.get('text'), str):
+                    snapshots[sn['page_sha256']] = norm(sn['text'])
+            except ValueError:
+                pass
     notes = []
     if isinstance(res['files'].get('dossier.jsonl'), int):
         for i, line in enumerate((raw / 'dossier.jsonl').read_text('utf-8', 'replace').splitlines(), 1):
             try: n = json.loads(line)
             except ValueError: res['refused'].append(dict(file='dossier.jsonl', line=i, why='not JSON')); continue
             why = check_note(n)
+            if not why and snapshots:
+                snap = snapshots.get(n['page_sha256'])
+                if snap is None: why = 'no exported page snapshot for page_sha256'
+                elif norm(n['quote']) not in snap: why = 'quote not found in exported page snapshot'
             if why: res['refused'].append(dict(file='dossier.jsonl', line=i, why=why, url=str(n.get('url', ''))[:200] if isinstance(n, dict) else ''))
             else: notes.append(n)
     ids = {f'n{n["id"]}' for n in notes}
@@ -148,11 +185,13 @@ def gate(raw, out=None):
     sites = Counter(urlsplit(n['url']).hostname for n in notes)
     tags = {urlsplit(n['url']).hostname: source_tag(n['url'], n['label']) for n in notes}
     confirmed = cross_check(notes)
+    contradictions = find_contradictions(notes)
     checks = report_check(report, notes, run.get('question', '')) if report else []
     res.update(notes=len(notes), refused_notes=sum(1 for r in res['refused'] if r['file'] == 'dossier.jsonl'),
                kinds=dict(Counter(n['kind'] for n in notes)), labels=dict(Counter(n['label'] or 'none' for n in notes)),
                sites=dict(sites.most_common()), source_tags=tags, confirmed_by={f'n{k}': v for k, v in confirmed.items()},
-               multi_source_notes=sum(1 for v in confirmed.values() if v), report_check=checks,
+               multi_source_notes=sum(1 for v in confirmed.values() if v), contradictions=contradictions, report_check=checks,
+               snapshot_verified=bool(snapshots),
                run={k: run.get(k) for k in ('status', 'profile', 'network', 'rounds', 'used_queries',
                'pages', 'notes', 'rejected_quotes', 'unsupported_notes', 'mbytes', 'model_calls', 'tokens', 'seconds', 'engines', 'engine_errors', 'blocked_hosts', 'timing', 'extras', 'pages_cleaned')})
     if out.exists(): shutil.rmtree(out)
@@ -197,6 +236,7 @@ def render(res, notes, report):
              f'notes dropped because the quote did not support the claim: {r.get("unsupported_notes")}')
     if r.get('timing'): L.append(f'- Time: Qwen {r["timing"].get("model_s")} s, waiting for the network {r["timing"].get("net_wait_s")} s, other {r["timing"].get("other_s")} s; extras {r.get("extras")}; pages cleaned {r.get("pages_cleaned")}')
     if res['notes']: L.append(f'- Facts confirmed by 2+ sites: {res["multi_source_notes"]} of {res["notes"]} notes (the rest are single-source)')
+    if res.get('contradictions'): L.append(f'- Possible contradictions: {len(res["contradictions"])} pair(s) (see below)')
     if res['report_check']: L.append(f'- Report check: {len(res["report_check"])} sentence(s) to look at (see below)')
     if r.get('engine_errors') or r.get('blocked_hosts'): L.append(f'- Engine errors: {r.get("engine_errors")}; blocked sites: {r.get("blocked_hosts")}')
     if res['unexpected']: L.append(f'- Unexpected files (refused): {res["unexpected"]}')
@@ -205,6 +245,10 @@ def render(res, notes, report):
     cb = res['confirmed_by']
     def conf(n): return f' ✓ also {len(cb[f"n{n["id"]}"])} other site(s)' if cb.get(f'n{n["id"]}') else ' (single source)'
     L += ['', '## Notes', ''] + [f'- **n{n["id"]}** ({n["kind"]}{", " + n["label"] if n["label"] else ""}; {res["source_tags"].get(urlsplit(n["url"]).hostname, "unknown")}{conf(n)}) {safe(n["claim"])}\n  > {safe(n["quote"][:400])}\n  — {code(n["url"])}' for n in notes]
+    if res.get('contradictions'):
+        L += ['', '## Possible contradictions (check both sides)', ''] + [
+            f'- {", ".join(c["notes"])} ({", ".join(code(s) for s in c["sites"])}): {safe(c["claims"][0])} **vs** {safe(c["claims"][1])}'
+            for c in res['contradictions'][:20]]
     if res['report_check']:
         L += ['', '## Report check (sentences to look at)', ''] + [f'- {x["why"]}{": " + ", ".join(safe(t) for t in x.get("terms", [])) if x.get("terms") else ""} — {safe(x["sentence"])}' for x in res['report_check'][:50]]
     L += ['', '## Scout report (citations checked)', '', safe_report(report)]

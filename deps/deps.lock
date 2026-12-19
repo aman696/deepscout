@@ -27,3 +27,6 @@ d827779a72d27ae68cf878a6fc2e954542663fe21ca515d9f4783fc96be2d37e  models/minilm-
 a13ec391ca99f49886694e12d3e800521f36d4267d7d448c34421c541a2baf50  models/minilm-l6/model_int8.onnx
 d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66  models/minilm-l6/tokenizer.json
 376851d22bcf9d650a5c3090bb83e6cf9e895fbf0595369fa4cd43c1f69b5f87  wheels/tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+dc31aea5b0fb9fefc9b537a65f4113980b2c40798445736a7e6565bc85161e37  wheels/pypdfium2-5.15.2-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+# Read-only ext4 disk image for multilingual reranker (built 2026-12-19, e2fsck clean):
+# dc33a92fdfa7ef4c97305d25a9fec1edd4509bd28074a560b2ad92c2d96adbc3  bge-m3-int8/bge-m3-int8.img (637534208 bytes)

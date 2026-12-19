@@ -28,7 +28,7 @@ check('minidom: broken HTML tolerated', 'broken' in d.text())
 
 # ------------------------------------------------------------------ engines
 ENG_ALL, errs = E.load(SRC / 'engines')
-check('engines: all six shipped plug-ins load', set(ENG_ALL) == {'searxng', 'ahmia', 'vormweb', 'tor66', 'onionland', 'excavator'} and not errs, (set(ENG_ALL), errs))
+check('engines: all ten shipped plug-ins load', set(ENG_ALL) == {'searxng', 'wikipedia', 'ahmia', 'vormweb', 'tor66', 'onionland', 'excavator', 'danex', 'torgol', 'securedrop'} and not errs, (set(ENG_ALL), errs))
 ENG = {k: ENG_ALL[k] for k in ('searxng', 'ahmia', 'vormweb')}      # the scout scenarios below use the original three
 check('engines: kinds', ENG['searxng'].kind == 'web' and ENG['ahmia'].kind == ENG['vormweb'].kind == 'onion')
 check('engines: onion engines only in Tor mode', not ENG['ahmia'].usable('warp') and ENG['ahmia'].usable('tor'))
@@ -188,7 +188,7 @@ okr = sc8.read('q', dict(url=f'https://{onion}/', title='t', snippet='', kind='o
 check('scout: onion https that fails is retried over http', okr and tried == [f'https://{onion}/', f'http://{onion}/'] and f'http://{onion}/' in sc8.pages, tried)
 tried.clear()
 sc8.read('q', dict(url='https://dead.example.org/', title='t', snippet='', kind='web', label='', engine='searxng', marked=False))
-check('scout: clear-web https is never downgraded to http', tried == ['https://dead.example.org/'], tried)
+check('scout: clear-web https is never downgraded to http', tried and not any(u.startswith('http://') for u in tried), tried)
 EMPTY = '<html><head><title>x</title></head><body><div id="app"></div><script>load()</script></body></html>'
 okr = sc8.read('q', dict(url='http://js.example.org/', title='t', snippet='', kind='web', label='', engine='searxng', marked=False)) if not sc8.__setattr__('fetch_raw', lambda u, t: (EMPTY, 'text/html', len(EMPTY))) else None
 check('scout: JavaScript-only page counts as failed (so the next result is tried)', okr is False and 'http://js.example.org/' not in sc8.pages)
@@ -311,9 +311,42 @@ for want in ('not verified', 'not http(s)', 'secret (AWS', 'encoded blob', 'cont
 check('gate: report citations to refused notes removed', '[n5]' not in (tmp / 'clean2' / 'report.md').read_text() and '[n1]' in (tmp / 'clean2' / 'report.md').read_text())
 
 # ------------------------------------------------------------------ wider onion search (2026-12-19)
-check('engines: filtered flag (Ahmia, VormWeb filter; Tor66, OnionLand, Excavator do not)',
-      {n: e.cfg['filtered'] for n, e in ENG_ALL.items() if e.kind == 'onion'} == {'ahmia': True, 'vormweb': True, 'tor66': False, 'onionland': False, 'excavator': False})
-check('engines: all five onion engines need Tor mode', all(not e.usable('warp') and e.usable('tor') for e in ENG_ALL.values() if e.kind == 'onion'))
+check('engines: filtered flag (Ahmia, VormWeb, SecureDrop filter; others do not)',
+      {n: e.cfg['filtered'] for n, e in ENG_ALL.items() if e.kind == 'onion'} == {'ahmia': True, 'vormweb': True, 'tor66': False, 'onionland': False, 'excavator': False, 'danex': False, 'torgol': False, 'securedrop': True})
+check('engines: all eight onion engines need Tor mode', all(not e.usable('warp') and e.usable('tor') for e in ENG_ALL.values() if e.kind == 'onion'))
+SD_API_FX = json.dumps([
+    {'title': 'The Guardian', 'onion_address': 'xp44cagis447k3lpb4wwhcqukix6cgqokbuys24vmxmbzmaq2gjvc2yd.onion',
+     'onion_name': 'theguardian.securedrop.tor.onion', 'landing_page_url': 'https://www.theguardian.com/securedrop',
+     'description': 'UK investigative newspaper.'},
+    {'title': 'ProPublica', 'onion_address': 'p53lf57qovyuvwsc6xnrppyply3vtqm7l6pcobkmyqsiofyeznfu5uqd.onion',
+     'onion_name': 'propublica.securedrop.tor.onion', 'landing_page_url': 'https://www.propublica.org/tips/',
+     'description': 'Nonprofit investigative newsroom.'},
+    {'title': 'Invalid Entry', 'onion_address': 'shortv2.onion', 'description': 'Should be dropped'},
+])
+sd_seen = []
+def sd_fetch(u): sd_seen.append(u); return SD_API_FX
+r_sd = ENG_ALL['securedrop'].search(sd_fetch, 'Guardian SecureDrop')
+r_sd2 = ENG_ALL['securedrop'].search(sd_fetch, 'ProPublica')
+check('securedrop: static JSON fetched once with no query leak, cached, filtered locally, marked verified',
+      sd_seen == ['https://securedrop.org/api/v1/directory/']
+      and len(r_sd) == 2 and r_sd[0]['title'] == 'The Guardian | SecureDrop' and r_sd[0]['label'] == 'verified'
+      and len(r_sd2) == 1 and r_sd2[0]['title'] == 'ProPublica | SecureDrop', (sd_seen, r_sd, r_sd2))
+DANEX_FX = ('<div class="top_bar" style="display:none;"><div id="top-bar-first"><a class="titles" href="/redir?url=https://link.webropolsurveys.com/S/1">Survey</a></div></div>'
+            '<div class="serp"><a class="titles" href="/redir?q=securedrop&url=http://cy6wj77vryhcyh6go576hxycjz4wxlo4s5vevdinkw3armwzty5jozyd.onion&name=2600">2600 SecureDrop</a>'
+            '<div class="webUrl">http://cy6wj77vryhcyh6go576hxycjz4wxlo4s5vevdinkw3armwzty5jozyd.onion</div><p class="snippet">Submit tips securely to 2600.</p>'
+            '<a class="titles" href="/redir?q=securedrop&url=http://sdolvtfhatvsysc6l34d65ymdwxcujausv7k5jk4cy5ttzhjoi6fzvyd.onion/directory/">Directory - SecureDrop</a>'
+            '<p class="snippet">Official directory of newsrooms.</p></div>')
+TORGOL_FX = ('<article class="result-card"><a class="result-title" href="http://fpfjxcrmw437h6z2xl3w4czl55kvkmxpapg37bbopsafdu7q454byxid.onion/tech/">Freedom of the Press</a>'
+             '<p class="result-snippet">Tools for journalists and whistleblowers.</p></article>'
+             '<article class="result-card"><a class="result-title" href="http://sdolvtfhatvsysc6l34d65ymdwxcujausv7k5jk4cy5ttzhjoi6fzvyd.onion/">SecureDrop</a>'
+             '<p class="result-snippet">Open-source whistleblower submission system.</p></article>')
+r_dx = ENG_ALL['danex'].search(lambda u: DANEX_FX, 'securedrop')
+check('danex: skips hidden survey banner, unwraps /redir URL directly, keeps snippets',
+      [x['url'] for x in r_dx] == ['http://cy6wj77vryhcyh6go576hxycjz4wxlo4s5vevdinkw3armwzty5jozyd.onion', 'http://sdolvtfhatvsysc6l34d65ymdwxcujausv7k5jk4cy5ttzhjoi6fzvyd.onion/directory/']
+      and '2600' in r_dx[0]['snippet'] and 'directory' in r_dx[1]['snippet'].lower(), r_dx)
+r_tg = ENG_ALL['torgol'].search(lambda u: TORGOL_FX, 'securedrop')
+check('torgol: parses result-card titles, URLs and snippets',
+      len(r_tg) == 2 and 'fpfjxcrmw' in r_tg[0]['url'] and 'whistleblowers' in r_tg[0]['snippet'], r_tg)
 FXP = {n: (FX / f'{n}-results.html').read_text() for n in ('tor66', 'onionland', 'excavator')}
 r = ENG_ALL['tor66'].search(lambda u: FXP['tor66'], 'securedrop')
 check('tor66: results parsed, links to Tor66 itself skipped', [x['title'] for x in r] == ['Welcome | DR | SecureDrop', 'Welcome | ProPublica | SecureDrop'], r)
@@ -337,7 +370,7 @@ check('scout: a redirect to a blocked site is refused', got() is None)
 # parallel engine search: all onion engines at once, results merged in engine order
 import time as _time, threading as _th
 PFX = {'juhanurmih': None, 'vormweb.de': (FX / 'vormweb-results.html').read_text(), 'tor66sewe': FXP['tor66'],
-       '3bbad7fau': FXP['onionland'], '2fd6cemt4': FXP['excavator']}
+       '3bbad7fau': FXP['onionland'], '2fd6cemt4': FXP['excavator'], 'danexio62': DANEX_FX, 'torgolnpe': TORGOL_FX, 'securedrop.org': SD_API_FX}
 AH_HOME, AH_RES = (FX / 'ahmia-home.html').read_text(), (FX / 'ahmia-results.html').read_text()
 live = {'now': 0, 'max': 0}; lk = _th.Lock(); sizes = []
 def slow_fetch(url, timeout):
@@ -348,13 +381,14 @@ def slow_fetch(url, timeout):
     else: page = next(v for k, v in PFX.items() if k in url)
     with lk: sizes.append(len(page))
     return page, 'text/html', len(page)
+ENG_ALL['securedrop']._static_cache = None
 sp_ = S.Scout({'question': 'q', 'profile': 'deep', 'network': 'tor'}, tmp / 'par1', chat=FakeQwen(), fetcher=slow_fetch, engines=ENG_ALL); sp_.round = 1
 t0 = _time.monotonic(); res = sp_.search('onion', 'securedrop'); took = _time.monotonic() - t0
 order = [s_['engine'] for s_ in sp_.searches]
-check('parallel: 5 onion engines searched at the same time (6 fetches x 0.4 s would take 2.4 s one by one)', took < 1.3 and live['max'] >= 4, (round(took, 2), live))
+check('parallel: 8 onion engines searched at the same time (9 fetches x 0.4 s would take 3.6 s one by one)', took < 1.3 and live['max'] >= 5, (round(took, 2), live))
 check('parallel: searches logged and merged in engine order, not arrival order', order == [n for n, e in ENG_ALL.items() if e.kind == 'onion'] and res and res[0]['engine'] == order[0], order)
 check('parallel: every engine returned results', all(s_['n'] > 0 and s_['error'] is None for s_ in sp_.searches), [(s_['engine'], s_['n'], s_['error']) for s_ in sp_.searches])
-check('parallel: byte counter adds up across threads', sp_.bytes == sum(sizes) and len(sizes) == 6, (sp_.bytes, sum(sizes), len(sizes)))
+check('parallel: byte counter adds up across threads', sp_.bytes == sum(sizes) and len(sizes) == 9, (sp_.bytes, sum(sizes), len(sizes)))
 def fail_one(url, timeout):
     if 'tor66sewe' in url: raise OSError('engine down')
     return slow_fetch(url, timeout)
@@ -528,6 +562,304 @@ check('answer keys: one entry per test question, every fact has keywords', sorte
 check('scorer: short keywords match whole words only; long ones match word starts', SC.hit('DW', 'the dw site') and not SC.hit('DW', 'they dwell') and SC.hit('censor', 'censorship in iran') and not SC.hit('Tor', 'a torrent site'))
 f_, t_, _ = SC.score('q01', [{'claim': 'The Guardian runs SecureDrop, listed in the directory', 'quote': 'Freedom of the Press Foundation'}])
 check('scorer: counts the facts covered by the notes', (f_, t_) == (3, 4), (f_, t_))
+
+# ------------------------------------------------------------------ search-engine upgrades (2026-12-19)
+# 1. minidom inline boundary spacing
+md_sp = minidom.parse('<p><a href="/a">Guardian SecureDrop page</a><a href="/b">About us</a>, read <b>more</b>.</p>')
+check('minidom: keeps space between adjacent inline tags without breaking punctuation',
+      md_sp.text() == 'Guardian SecureDrop page About us, read more.', md_sp.text())
+
+# 2. SearXNG params validation & passthrough
+seen_sx = []
+ENG_ALL['searxng'].search(lambda u: seen_sx.append(u) or SX, 'press freedom',
+                          params={'categories': 'news', 'language': 'en', 'pageno': 2, 'time_range': 'year', 'evil': '1'})
+check('engines: SearXNG forwards allowed params only (categories, language, pageno, time_range)',
+      seen_sx and 'categories=news' in seen_sx[0] and 'language=en' in seen_sx[0] and 'pageno=2' in seen_sx[0]
+      and 'time_range=year' in seen_sx[0] and 'evil=' not in seen_sx[0], seen_sx)
+seen_vw = []
+ENG_ALL['vormweb'].search(lambda u: seen_vw.append(u) or pages['vorm'], 'securedrop', params={'categories': 'news', 'pageno': 2})
+check('engines: engines without supports_params ignore optional params',
+      seen_vw and 'categories=' not in seen_vw[0] and 'pageno=' not in seen_vw[0], seen_vw)
+check('engines: refuses unknown supports_params entry',
+      'supports_params' in (bad_engine('x', good_toml + 'supports_params = ["api_key"]\n') or ''))
+
+# 3. Tor66 snippet extraction (without bleeding into next result)
+t66_html = ('<div><b><a href="http://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion/">Alpha</a></b>'
+            ' Alpha info http://aaaa.onion/ Independent whistleblower news service for journalists.<br>'
+            '<b><a href="http://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.onion/">Beta</a></b>'
+            ' Beta info http://bbbb.onion/ Privacy email documentation mirror page.</div>')
+t66_res = ENG_ALL['tor66'].search(lambda u: t66_html, 'test')
+check('tor66: extracts snippet without bleeding into next result',
+      len(t66_res) == 2 and 'whistleblower' in t66_res[0]['snippet'] and 'Privacy email' not in t66_res[0]['snippet']
+      and 'Privacy email' in t66_res[1]['snippet'], t66_res)
+
+# 4. first_json handles trailing braces / extra prose objects
+check('json: first_json ignores trailing extra braces and later text',
+      S.first_json('Note: {"a": 1, "b": "x"} see also {broken') == {'a': 1, 'b': 'x'})
+
+# 5. Live FTS5 passage retrieval finds facts buried past PAGE_CHARS (12,000)
+long_filler = ('Unrelated boilerplate paragraph about gardening and weather patterns in autumn. ' * 250)
+secret_fact = 'The official SecureDrop release signing key uses RSA and publishes SHA-256 checksums for verification.'
+LONG_HTML = f'<html><head><title>Long Doc</title></head><body><p>{long_filler}</p><p>{secret_fact}</p></body></html>'
+seen_prompts = []
+def long_chat(msgs, max_tokens):
+    seen_prompts.append(msgs[-1]['content'])
+    if 'Write exactly' in msgs[-1]['content']:
+        return json.dumps({'queries': [{'kind': 'web', 'q': 'securedrop signing key'}]}), 10, 10
+    if 'Pick up to' in msgs[-1]['content']:
+        return json.dumps({'read': [0]}), 10, 10
+    if 'Summarise what this page' in msgs[-1]['content']:
+        return json.dumps({'relevant': True, 'summary': 'ok', 'notes': [{'claim': 'SecureDrop uses SHA-256 checksums', 'quote': secret_fact}]}), 10, 10
+    if 'Check each claim' in msgs[-1]['content']:
+        return json.dumps({'supported': [0]}), 10, 10
+    return json.dumps({'report': 'Verified [n1].'}), 10, 10
+sc_long = S.Scout({'question': 'How does SecureDrop verify its release signing key?', 'profile': 'plain', 'network': 'warp'},
+                  tmp / 'run-fts', chat=long_chat,
+                  fetcher=lambda u, t: (json.dumps({'results': [{'title': 'Long Doc', 'url': 'https://securedrop.org/long', 'content': 'key'}]}), 'application/json', 80) if 'searxng' in u else (LONG_HTML, 'text/html', len(LONG_HTML)),
+                  engines={'searxng': ENG_ALL['searxng']})
+sc_long.run()
+check('fts5: buried fact past 12,000 chars is retrieved and cited',
+      len(sc_long.notes) == 1 and any(e['kind'] == 'passages_selected' for e in sc_long.events)
+      and any('SHA-256 checksums' in p for p in seen_prompts if 'Summarise what this page' in p), sc_long.events)
+
+# 6. Adaptive web/onion budget rollover (dead onion sites don't starve web pages)
+WEB4 = json.dumps({'results': [
+    {'title': f'Web Page {i}', 'url': f'https://site{i}.org/p', 'content': f'Unique topic {i} fact'} for i in range(4)]})
+PAGE_TOPICS = [
+    'Amnesty International publishes documentation about internet censorship monitoring and circumvention tooling across multiple regions worldwide.',
+    'Reporters Without Borders advocates for legal source protection statutes and confidential digital dropboxes for investigative newsrooms.',
+    'Citizen Lab researchers analyze commercial spyware forensics, indicator extraction methods, and mobile verification workflows for journalists.',
+    'Freedom of the Press Foundation maintains open-source submission systems, signing keys, and cryptographic verification guides for media outlets.',
+]
+def rollover_fetch(url, timeout):
+    if url.startswith('http://searxng.cachy/'): return WEB4, 'application/json', len(WEB4)
+    if 'juhanurmi' in url or 'vormweb' in url:
+        t = pages['ahmia'] if 'search/?q=' in url else (pages['ahmia-home'] if 'juhanurmi' in url else pages['vorm'])
+        return t, 'text/html', len(t)
+    if url.startswith('https://site'):
+        idx = int(url.split('site')[1][0])
+        body = f'<html><head><title>Page {idx}</title></head><body><p>{PAGE_TOPICS[idx]} Additional detail paragraph number {idx} with distinct wording and verifiable facts about publication dates and technical architecture.</p></body></html>'
+        return body, 'text/html', len(body)
+    raise OSError('onion offline')
+sc_roll = S.Scout({'question': 'journalism onion verification', 'profile': 'short', 'network': 'tor'},
+                  tmp / 'run-roll', chat=FakeQwen(), fetcher=rollover_fetch, engines=ENG)
+sc_roll.run()
+check('budget: unused dead-onion slots roll over to web pages (4/4 live pages instead of 2/4)',
+      len(sc_roll.pages) == 4 and any(e['kind'] == 'budget_rolled_over' for e in sc_roll.events),
+      (len(sc_roll.pages), sc_roll.events))
+
+# 7. SimHash mirror/clone collapse & Onion-Location capture & full-page blocked()
+t_a = ' '.join(f'Sentence {i} discusses investigative journalism standards, cryptographic verification of onion services, metadata minimization, whistleblower protections, and independent archival practices.' for i in range(25))
+t_b = t_a + ' Minor footer difference.'
+check('simhash: near-duplicate pages have tiny Hamming distance',
+      S.hamming(S.simhash64(t_a), S.simhash64(t_b)) <= 6, S.hamming(S.simhash64(t_a), S.simhash64(t_b)))
+check('onion-location: accepts valid v3 onion URL and rejects clear-web/v2',
+      S.parse_onion_location('http://sdolvtfhatvsysc6l34d65ymdwxcujausv7k5jk4cy5ttzhjoi6fzvyd.onion/dir/') is not None
+      and S.parse_onion_location('https://evil.example/') is None
+      and S.parse_onion_location('http://short.onion/') is None)
+sc_mir = S.Scout({'question': 'q', 'profile': 'short', 'network': 'tor'}, tmp / 'run-mir', chat=FakeQwen(),
+                 fetcher=lambda u, t: (f'<html><head><title>Mirror</title><meta http-equiv="onion-location" content="http://sdolvtfhatvsysc6l34d65ymdwxcujausv7k5jk4cy5ttzhjoi6fzvyd.onion/"></head><body><p>{t_a}</p></body></html>', 'text/html', 1500),
+                 engines=ENG)
+got1 = sc_mir.load({'url': 'https://a.org/1', 'title': 'A', 'kind': 'web', 'label': '', 'engine': 'searxng'})
+got2 = sc_mir.load({'url': 'http://sdolvtfhatvsysc6l34d65ymdwxcujausv7k5jk4cy5ttzhjoi6fzvyd.onion/1', 'title': 'M', 'kind': 'onion', 'label': '', 'engine': 'ahmia'})
+check('mirror: cloned page on another domain is skipped and onion-location is captured',
+      got1 is not None and got1[0]['onion_location'].endswith('.onion/') and got2 is None and sc_mir.mirrors_skipped == 1,
+      (bool(got1), bool(got2), sc_mir.mirrors_skipped))
+# Full-page blocked() scan beyond 20,000 chars
+sc_blk = S.Scout({'question': 'q', 'profile': 'plain', 'network': 'warp'}, tmp / 'run-blk', chat=FakeQwen(),
+                 fetcher=lambda u, t: ('<html><body>' + ('safe text ' * 2500) + ' free child porn here</body></html>', 'text/html', 30000),
+                 engines=ENG)
+check('safety: blocked() scans past 20,000 chars of page body',
+      sc_blk.load({'url': 'https://late.org/x', 'title': 'Late', 'kind': 'web', 'label': '', 'engine': 'searxng'}) is None
+      and 'late.org' in sc_blk.blocked_hosts)
+
+# 8. Multi-engine consensus boost & health check
+ded = S.dedupe([{'url': 'https://same.org/a/', 'title': 'T', 'snippet': '', 'engine': 'ahmia', 'label': '', 'marked': False, 'kind': 'onion'},
+                {'url': 'https://same.org/a', 'title': 'T', 'snippet': 'Good snippet', 'engine': 'tor66', 'label': '', 'marked': False, 'kind': 'onion'}])
+check('consensus: duplicate URLs across engines merge snippet and boost consensus count',
+      len(ded) == 1 and ded[0]['consensus'] == 2 and ded[0]['snippet'] == 'Good snippet', ded)
+sc_hc = S.Scout({'question': 'q', 'profile': 'short', 'network': 'tor', 'health_check': True}, tmp / 'run-hc', chat=FakeQwen(),
+                fetcher=lambda u, t: (_ for _ in ()).throw(OSError('down')) if 'vormweb' in u else scout_fetch(u, t),
+                engines=ENG)
+hc_res = sc_hc.check_engines()
+check('health: failing engine is marked dead and skipped in searches',
+      not hc_res['vormweb']['ok'] and 'vormweb' in sc_hc.dead_engines and hc_res['ahmia']['ok']
+      and not sc_hc.search('onion', 'securedrop') or all(s['engine'] != 'vormweb' for s in sc_hc.searches), hc_res)
+
+# 9. AgentScout find action + timing['model_s']
+ag_find = A.AgentScout({'question': 'release key', 'profile': 'short', 'network': 'warp'}, tmp / 'agent-find',
+                       chat=ScriptedAgent([
+                           lambda o: json.dumps({'action': 'search', 'args': {'kind': 'web', 'q': 'long'}}),
+                           lambda o: json.dumps({'action': 'open', 'args': {'id': 'R1'}}),
+                           lambda o: json.dumps({'action': 'find', 'args': {'q': 'SHA-256 checksums', 'page': 'P1'}}),
+                           lambda o: json.dumps({'action': 'finish', 'args': {}}),
+                       ]),
+                       fetcher=lambda u, t: (json.dumps({'results': [{'title': 'Long', 'url': 'https://securedrop.org/long', 'content': 'doc'}]}), 'application/json', 80) if 'searxng' in u else (LONG_HTML, 'text/html', len(LONG_HTML)),
+                       engines={'searxng': ENG_ALL['searxng']})
+ag_find.run()
+check('agent: find action retrieves buried FTS5 passage and turn records model_s',
+      any('SHA-256 checksums' in o for o in ag_find.chat.obs if 'Best passages' in o)
+      and json.loads((tmp / 'agent-find' / 'run.json').read_text())['timing']['model_s'] >= 0.0)
+
+# 10. Gate mirror check: identical page_sha256 on two domains does NOT count as cross-site confirmation
+mir_notes = [dict(mk(1, 'The Guardian runs a SecureDrop service', 'runs SecureDrop', 'http://mirror1.onion/'), page_sha256='a' * 64),
+             dict(mk(2, 'The Guardian runs a SecureDrop service', 'runs SecureDrop', 'http://mirror2.onion/'), page_sha256='a' * 64)]
+check('gate: byte-identical mirrored onion pages do not confirm each other',
+      Gt.cross_check(mir_notes) == {1: [], 2: []}, Gt.cross_check(mir_notes))
+
+# 11. Wayback CDX archive fallback for Tor-blocked/dead clear-web pages (never for .onion)
+wb_calls = []
+def wb_fetch(u, t):
+    wb_calls.append(u)
+    if u == 'https://amnesty.example/report': raise OSError('HTTP 403')
+    if 'web.archive.org/cdx/search/cdx' in u:
+        return json.dumps([['timestamp', 'original'], ['20261115123456', 'https://amnesty.example/report']]), 'application/json', 100
+    if u == 'https://web.archive.org/web/20261115123456id_/https://amnesty.example/report':
+        return WEB_PAGE, 'text/html', len(WEB_PAGE)
+    raise OSError('offline')
+sc_wb = S.Scout({'question': 'q', 'profile': 'short', 'network': 'tor'}, tmp / 'run-wb', chat=FakeQwen(), fetcher=wb_fetch, engines=ENG)
+got_wb = sc_wb.load({'url': 'https://amnesty.example/report', 'title': 'Amnesty', 'kind': 'web', 'label': '', 'engine': 'searxng'})
+got_on = sc_wb.load({'url': 'http://sdolvtfhatvsysc6l34d65ymdwxcujausv7k5jk4cy5ttzhjoi6fzvyd.onion/', 'title': 'O', 'kind': 'onion', 'label': '', 'engine': 'ahmia'})
+check('wayback: blocked clear-web page falls back to raw CDX snapshot dated 2026-11-15; .onion never sent to Wayback',
+      got_wb is not None and got_wb[0]['archive_date'] == '2026-11-15' and got_wb[0]['title'].startswith('[Archived 2026-11-15]')
+      and sc_wb.archived_pages == 1 and got_on is None
+      and not any('sdolvtfhat' in u and 'archive.org' in u for u in wb_calls), (wb_calls, sc_wb.archived_pages))
+
+# 12. Agent harness upgrades: append_only, inline_support, track, main-content _links, save_state, contradiction/negation checks
+ag_up = A.AgentScout({'question': 'q', 'profile': 'short', 'network': 'tor', 'append_only': True, 'inline_support': True},
+                     tmp / 'agent-up', chat=ScriptedAgent([
+                         lambda o: json.dumps({'action': 'track', 'args': {'items': [{'q': 'Who maintains it?', 'status': 'open'}, {'q': 'Where hosted?', 'status': 'answered'}]}}),
+                         lambda o: json.dumps({'action': 'search', 'args': {'kind': 'web', 'q': 'securedrop'}}),
+                         lambda o: json.dumps({'action': 'open', 'args': {'id': 'R1'}}),
+                         lambda o: json.dumps({'action': 'note', 'args': {'page': 'P1', 'notes': [
+                             {'claim': 'UNSUPPORTED: extra claim', 'quote': 'The SecureDrop directory lists news organizations that accept documents through onion services, including The Guardian and NRK.'},
+                             {'claim': 'The directory lists news organizations', 'quote': 'The SecureDrop directory lists news organizations that accept documents through onion services, including The Guardian and NRK.'}]}}),
+                         lambda o: json.dumps({'action': 'finish', 'args': {}}),
+                     ]), fetcher=scout_fetch, engines=ENG)
+ag_up.run()
+check('agent: inline_support rejects unsupported claim immediately and saves supported note directly',
+      len(ag_up.notes) == 1 and ag_up.unsupported == 1
+      and any('Rejected: the quote does not by itself support' in o and 'Saved note n1' in o for o in ag_up.chat.obs),
+      (len(ag_up.notes), ag_up.unsupported, ag_up.chat.obs))
+check('agent: append_only never mutates prior observations and track updates status_line',
+      not any('(shortened)' in m['content'] for m in ag_up.chat.msgs)
+      and any('sub-qs 1/2' in m['content'] for m in ag_up.chat.msgs if m['role'] == 'user'),
+      [m['content'][:60] for m in ag_up.chat.msgs if m['role'] == 'user'])
+ag_lk = A.AgentScout({'question': 'q', 'profile': 'short', 'network': 'warp'}, tmp / 'agent-lk', chat=FakeQwen(), fetcher=scout_fetch, engines=ENG)
+lk_doc = minidom.parse('<html><body><nav><a href="/menu1">Menu One</a><a href="/menu2">Menu Two</a></nav>'
+                       '<main><a href="/primary">Primary Report</a></main><footer><a href="/privacy">Privacy Policy</a></footer></body></html>')
+lk_out = ag_lk._links({'url': 'https://example.org/'}, lk_doc)
+check('agent: _links prioritises main-content links over nav/footer links',
+      lk_out and 'Primary Report' in lk_out[0], lk_out)
+st_path = ag_up.save_state()
+st_data = json.loads(st_path.read_text())
+check('scout: save_state writes resumable state.json with notes and counters',
+      st_path.is_file() and st_data['version'] == 2 and len(st_data['notes']) == 1, st_data.keys())
+con_notes = [mk(1, 'Amnesty International offers an official onion service for readers.', 'offers an official onion service', 'https://amnesty.org/a'),
+             mk(2, 'Amnesty International does not offer an official onion service for readers.', 'does not offer an official onion service', 'https://blog.example/b')]
+cons = Gt.find_contradictions(con_notes)
+rc_neg = Gt.report_check('Amnesty International does not offer an official onion service [n1].', con_notes[:1])
+check('gate: find_contradictions detects negation conflicts and report_check flags negation flips',
+      len(cons) == 1 and cons[0]['notes'] == ['n1', 'n2']
+      and any(i['why'] == 'negation not in cited notes' for i in rc_neg), (cons, rc_neg))
+
+# 13. Search-result quality upgrades: canon_url, source_tier/RRF, extract_page_date, Onion-Location queue, query params
+check('url: canon_url collapses www, scheme, tracking params, fragment and trailing slash',
+      S.canon_url('https://www.bbc.com/news/?utm_source=x&fbclid=y#top') == S.canon_url('http://bbc.com/news')
+      == 'bbc.com/news')
+c_blog = {'url': 'https://medium.com/post', 'title': 'Tor onion guide', 'snippet': 'Tor onion', 'label': '', 'marked': False, 'engine': 'searxng', 'kind': 'web'}
+c_gov = {'url': 'https://cisa.gov/tor', 'title': 'Tor onion guide', 'snippet': 'Tor onion', 'label': '', 'marked': False, 'engine': 'searxng', 'kind': 'web'}
+check('ranking: official/project sources beat blog/forum with identical text',
+      S.rank('Tor onion guide', [c_blog, c_gov])[0]['url'] == 'https://cisa.gov/tor')
+check('date: extract_page_date reads meta, time[datetime] and JSON-LD',
+      S.extract_page_date('<html><head><meta property="article:published_time" content="2026-10-12T08:00:00Z"></head></html>',
+                          minidom.parse('<meta property="article:published_time" content="2026-10-12T08:00:00Z">')) == '2026-10-12'
+      and S.extract_page_date('<script>{"datePublished":"2025-07-04T00:00:00Z"}</script>') == '2025-07-04')
+check('onion-location: clear-web Onion-Location header/meta is queued as verified onion candidate',
+      any(d['url'].endswith('.onion/') and d['label'] == 'verified' for d in getattr(sc_mir, 'discovered_onions', [])),
+      getattr(sc_mir, 'discovered_onions', []))
+sc_qp = S.Scout({'question': 'press freedom', 'profile': 'deep', 'network': 'warp'}, tmp / 'run-qp', chat=FakeQwen(), fetcher=scout_fetch, engines=ENG)
+got_qp = sc_qp._take_queries([{'kind': 'web', 'q': 'censorship report', 'categories': 'news', 'time_range': 'year', 'pageno': 2}], ['web'])
+check('params: _take_queries captures categories, time_range and pageno for search()',
+      got_qp == [('web', 'censorship report')] and sc_qp.query_params[('web', 'censorship report')] == {'categories': 'news', 'time_range': 'year', 'pageno': 2},
+      getattr(sc_qp, 'query_params', {}))
+
+check('engines: wikipedia JSON API works in both modes and strips highlight spans',
+      ENG_ALL['wikipedia'].usable('warp') and ENG_ALL['wikipedia'].usable('tor')
+      and ENG_ALL['wikipedia'].search(lambda u: json.dumps({'query': {'search': [{'title': 'SecureDrop', 'snippet': '<span class="searchmatch">SecureDrop</span> whistleblower platform'}]}}), 'SecureDrop')[0]['snippet'] == 'SecureDrop whistleblower platform')
+
+# 14. Library FTS5, host snapshot verification, auto page-2 fallback, domain diversity, offline replay_bench
+import library as LIB
+lib_db = tmp / 'lib.db'
+lib = LIB.Library(lib_db)
+added = lib.add_dossier(tmp / 'gate-v2-clean', tag='securedrop')
+hits_lib = lib.search('Guardian SecureDrop', limit=5)
+lib.close()
+check('library: indexes approved gated dossier and retrieves matching notes via FTS5',
+      added >= 1 and hits_lib and any('Guardian' in h['claim'] or 'onion' in h['claim'] for h in hits_lib), (added, hits_lib))
+
+# Host snapshot re-verification: genuine note survives, fabricated quote refused even when verified=True
+snap_dir = tmp / 'snap-run'; snap_dir.mkdir(parents=True, exist_ok=True)
+snap_notes = [dict(id=1, claim='Real claim', quote='exact quote on page', url='https://a.org/1', title='T', page_sha256='1' * 64,
+                    fetched='2026-12-19T00:00:00Z', kind='web', label='', net='tor', round=1, verified=True),
+              dict(id=2, claim='Fake claim', quote='invented words never present', url='https://a.org/1', title='T', page_sha256='1' * 64,
+                    fetched='2026-12-19T00:00:00Z', kind='web', label='', net='tor', round=1, verified=True)]
+(snap_dir / 'dossier.jsonl').write_text('\n'.join(json.dumps(n) for n in snap_notes) + '\n')
+(snap_dir / 'snapshots.jsonl').write_text(json.dumps({'page_sha256': '1' * 64, 'url': 'https://a.org/1', 'text': 'Here is the exact quote on page inside the document.'}) + '\n')
+(snap_dir / 'report.md').write_text('# R\n\nReal claim [n1]. Fake claim [n2].\n')
+(snap_dir / 'run.json').write_text(json.dumps({'question': 'q'}))
+gsnap = Gt.gate(snap_dir, tmp / 'snap-clean')
+check('gate: snapshots.jsonl re-verifies quotes independently and refuses spoofed verified=True notes',
+      gsnap['snapshot_verified'] and gsnap['notes'] == 1 and gsnap['refused_notes'] == 1
+      and any('not found in exported page snapshot' in r['why'] for r in gsnap['refused']), gsnap)
+
+# Auto page-2 fallback when page 1 has < 4 hits
+p2_seen = []
+def p2_fetch(u, t):
+    p2_seen.append(u)
+    if 'pageno=2' in u:
+        return json.dumps({'results': [{'title': 'P2 hit', 'url': 'https://p2.org/a', 'content': 'second page'}]}), 'application/json', 80
+    return json.dumps({'results': [{'title': 'P1 hit', 'url': 'https://p1.org/a', 'content': 'first page'}]}), 'application/json', 80
+sc_p2 = S.Scout({'question': 'q', 'profile': 'plain', 'network': 'warp'}, tmp / 'run-p2', chat=FakeQwen(), fetcher=p2_fetch, engines={'searxng': ENG_ALL['searxng']})
+res_p2 = sc_p2.search('web', 'rare query')
+check('search: auto pageno=2 fallback runs when page 1 has < 4 results',
+      len(res_p2) == 2 and any('pageno=2' in u for u in p2_seen), (res_p2, p2_seen))
+
+# Offline replay_bench deterministic evaluation
+_rb = _iu.spec_from_file_location('replay_b', SRC / 'eval' / 'replay_bench.py'); RB = _iu.module_from_spec(_rb); _rb.loader.exec_module(RB)
+corpus = {
+    'http://searxng.cachy/search?q=securedrop+directory+news&format=json&safesearch=0': {'body': SX, 'ctype': 'application/json'},
+    'http://searxng.cachy/search?q=securedrop+directory+news&format=json&safesearch=0&pageno=2': {'body': json.dumps({'results': []}), 'ctype': 'application/json'},
+    'https://securedrop.org/directory/': {'body': WEB_PAGE},
+}
+rb_res = RB.evaluate_case('q01', 'Which news organisations run SecureDrop?', corpus, chat=FakeQwen(),
+                          driver='script', profile='plain', network='warp', engines={'searxng': ENG_ALL['searxng']})
+check('eval: replay_bench evaluates frozen corpus deterministically with recall and gate metrics',
+      rb_res['gate_ok'] and rb_res['facts_found'] >= 2 and rb_res['notes'] >= 1, rb_res)
+
+# 15. pypdfium2 extract_pdf helper & deps.lock format check
+class _FakeTP:
+    def __init__(self, t): self.t = t
+    def get_text_range(self): return self.t
+    def close(self): pass
+class _FakePage:
+    def __init__(self, t): self.t = t
+    def get_textpage(self): return _FakeTP(self.t)
+    def close(self): pass
+class _FakePDF:
+    def __init__(self, data): self.pages = [_FakePage('Page one facts.'), _FakePage('Page two details.')]
+    def __len__(self): return len(self.pages)
+    def __getitem__(self, i): return self.pages[i]
+    def close(self): pass
+class _FakePdfMod:
+    PdfDocument = _FakePDF
+ex_pdf = S.X.Extras.__new__(S.X.Extras); ex_pdf.pdf = _FakePdfMod()
+check('pdf: extract_pdf reads pages cleanly and respects max_pages cap',
+      ex_pdf.extract_pdf(b'%PDF-1.4') == 'Page one facts.\n\nPage two details.'
+      and ex_pdf.extract_pdf(b'%PDF-1.4', max_pages=1) == 'Page one facts.')
+lock_lines = [l for l in (SRC / 'deps' / 'deps.lock').read_text().splitlines() if l.strip() and not l.startswith('#')]
+check('deps: pypdfium2 wheel pinned in deps.lock with valid sha256',
+      any('wheels/pypdfium2-' in l and len(l.split()[0]) == 64 for l in lock_lines), lock_lines[-3:])
 
 print('SEARCH UNIT:', 'PASS' if ok_all else 'FAIL')
 sys.exit(0 if ok_all else 1)

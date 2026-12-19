@@ -99,7 +99,9 @@ def run(a):
         if (d / 'engine.toml').exists(): shutil.copytree(d, stage / 'engines' / d.name, ignore=shutil.ignore_patterns('__pycache__'))
     extras = stage_extras(stage) if getattr(a, 'extras', 'on') == 'on' else 'off (--extras off)'
     print(f'cachy-research: extras {extras}', file=sys.stderr)
-    spec = dict(question=a.question, profile=a.profile, driver=a.driver, network='tor' if a.net == 'tor' else 'warp')
+    spec = dict(question=a.question, profile=a.profile, driver=a.driver, network='tor' if a.net == 'tor' else 'warp',
+                health_check=not getattr(a, 'no_health_check', False),
+                append_only=(a.driver == 'agent'), inline_support=(a.driver == 'agent'))
     if a.engines: spec['engines'] = a.engines.split(',')
     (stage / 'job.json').write_text(json.dumps(spec, indent=1))
     sess = f'scout-{a.name}'
@@ -180,6 +182,7 @@ def main(argv=None):
     x.add_argument('--profile', default='short', choices=['plain', 'short', 'deep']); x.add_argument('--engines'); x.add_argument('--keep', action='store_true')
     x.add_argument('--driver', default='script', choices=['script', 'agent'], help='script: the program plans each step; agent: Qwen chooses each action')
     x.add_argument('--extras', default='on', choices=['on', 'off'], help='page cleaner + reranker (hash-checked, from DEEPSCOUT_DEPS)')
+    x.add_argument('--no-health-check', action='store_true', help='skip probing engines with a benign query at run start')
     x = sub.add_parser('approve'); x.add_argument('name')
     x = sub.add_parser('build'); x.add_argument('name')
     a = p.parse_args(argv)

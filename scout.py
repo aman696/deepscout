@@ -10,10 +10,10 @@ Outputs in OUT (exported by the host, then checked by gate.py): dossier.jsonl, s
 
 Usage (in the guest): python3 scout.py JOB.json OUTDIR
 """
-import hashlib, http.cookiejar, json, os, re, sqlite3, ssl, sys, threading, time, urllib.error, urllib.request
+import hashlib, http.cookiejar, json, os, re, sqlite3, ssl, sys, threading, time, tomllib, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -23,7 +23,7 @@ import extras as X           # noqa: E402
 
 MODEL = 'qwen4-35b-a3b-ud-iq3_xxs'
 RELAY = os.environ.get('SCOUT_RELAY', 'http://127.0.0.1:8095/v1/chat/completions')
-UA = 'Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0'     # Tor Browser's generic UA family
+UA = 'Mozilla/5.0 (Windows NT 10.0; rv:140.0) Gecko/20100101 Firefox/140.0'     # Tor Browser's generic ESR UA family
 TEXT_TYPES = ('text/html', 'application/xhtml+xml', 'text/plain', 'application/json')
 PROFILES = {
     'plain': dict(rounds=1, queries={'web': 1, 'onion': 0}, pages=2, mbytes=20, minutes=15),
@@ -36,6 +36,7 @@ MIN_TEXT = 200              # a page with less readable text than this counts as
 PAGE_CHARS = 12000           # page text shown to Qwen per summary call
 PREFETCH = 3                 # pages downloaded ahead (in parallel) while Qwen reads the current one
 PAGE_CAP = 2 * 2**20         # bytes downloaded per page
+WAYBACK_CAP = 5              # max Wayback CDX archive fallback lookups per run (~60 req/min global limit)
 # Fixed, not configurable: pages or queries matching child-abuse indicators are dropped unread and the site blocked.
 ABUSE = re.compile(r'\b(child\s*porn\w*|c\.?p\.?\s*links?|pthc|jail\s*bait|preteen\s*(sex|nude|porn)|under\s*age\s*(sex|nude|porn)|'
                    r'lolita\s*(sex|nude|porn|bbs)|toddler\s*(sex|porn)|kid(s|die)?\s*porn|csam\s*(links?|shop|market|videos?))\b', re.I)
@@ -94,6 +95,127 @@ def norm(s):
     return ' '.join(s.translate(PUNCT).split()).lower()
 
 
+ONION_V3_RE = re.compile(r'https?://(?:[a-z0-9-]{1,63}\.)*[a-z2-7]{56}\.onion(?:/[^\s"\'<>]*)?', re.I)
+
+
+def first_json(text):
+    """The first complete JSON object in text; trailing extra braces or prose are ignored."""
+    dec = json.JSONDecoder(); i = text.find('{')
+    while i != -1:
+        try: return dec.raw_decode(text, i)[0]
+        except ValueError: i = text.find('{', i + 1)
+    return None
+
+
+def simhash64(text):
+    """64-bit SimHash over normalized 3-word shingles (stdlib only) for mirror/clone detection."""
+    words = re.findall(r'[a-z0-9]{2,}', norm(text))
+    if len(words) < 6: return 0
+    shingles = {' '.join(words[i:i + 3]) for i in range(len(words) - 2)}
+    acc = [0] * 64
+    for sh in shingles:
+        h = int.from_bytes(hashlib.blake2b(sh.encode('utf-8'), digest_size=8).digest(), 'big')
+        for b in range(64): acc[b] += 1 if (h >> b) & 1 else -1
+    out = 0
+    for b in range(64):
+        if acc[b] > 0: out |= (1 << b)
+    return out
+
+
+def hamming(a, b):
+    return (a ^ b).bit_count()
+
+
+def chunk_text(text, size=800, overlap=120):
+    """Split page text into paragraph-aligned chunks up to `size` chars with light overlap."""
+    paras = [p.strip() for p in re.split(r'\n{2,}|\n', text) if p.strip()]
+    if not paras: return []
+    chunks, cur = [], ''
+    for p in paras:
+        while len(p) > size:
+            if cur: chunks.append(cur); cur = ''
+            cut = p.rfind(' ', 0, size)
+            if cut < size // 2: cut = size
+            chunks.append(p[:cut].strip())
+            p = p[max(1, cut - overlap):].strip()
+        if not cur: cur = p
+        elif len(cur) + 1 + len(p) <= size: cur += '\n' + p
+        else:
+            chunks.append(cur)
+            tail = cur[-overlap:].lstrip() if overlap else ''
+            if tail and len(tail) + 1 + len(p) <= size:
+                sp = tail.find(' ')
+                if 0 < sp < len(tail) - 10: tail = tail[sp + 1:]
+                cur = tail + '\n' + p
+            else: cur = p
+    if cur: chunks.append(cur)
+    return chunks
+
+
+def parse_onion_location(value):
+    """Return a validated v3 .onion URL from an Onion-Location header/meta value, or None."""
+    if not value: return None
+    m = ONION_V3_RE.fullmatch(str(value).strip())
+    return m.group(0)[:2000] if m else None
+
+
+_SRC_FILE = HERE / 'sources.toml'
+SOURCES = tomllib.loads(_SRC_FILE.read_text()) if _SRC_FILE.exists() else {}
+TRACKING_PARAMS = {'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'fbclid', 'gclid', 'mc_cid', 'mc_eid', 'ref', 'ref_src', 'igsh'}
+DATE_RE = re.compile(r'(?:^|[^0-9])(20\d{2}-\d{2}-\d{2})(?:$|[^0-9])')
+
+
+def canon_url(url):
+    """Canonical dedupe key: lowercase host (strip www.), drop scheme/fragment/tracking params/trailing slash."""
+    try:
+        sp = urlsplit(str(url).strip())
+        host = (sp.hostname or '').lower()
+        if host.startswith('www.'): host = host[4:]
+        path = (sp.path or '/').rstrip('/') or '/'
+        q = urlencode([(k, v) for k, v in sorted(parse_qsl(sp.query, keep_blank_values=False)) if k.lower() not in TRACKING_PARAMS])
+        return f'{host}{path}' + (f'?{q}' if q else '')
+    except Exception:
+        return str(url).rstrip('/').lower()
+
+
+def source_tier(url, label=''):
+    """Short authority tag from sources.toml: official/ngo/project/outlet/onion-verified/blog/forum/unknown."""
+    h = (urlsplit(str(url)).hostname or '').lower()
+    if h.endswith('.onion'): return 'onion, verified' if label == 'verified' else 'onion'
+    def match(lst): return any(h == d or h.endswith('.' + d) for d in lst)
+    for key in ('blog_forum', 'project', 'outlet', 'ngo'):
+        if match(SOURCES.get(key, [])): return key.replace('_', '/')
+    if any(h == t or h.endswith('.' + t) for t in SOURCES.get('official_tlds', [])): return 'official'
+    return 'unknown'
+
+
+TIER_BOOST = {'official': 1.5, 'ngo': 1.2, 'project': 1.2, 'outlet': 1.0, 'onion, verified': 1.3, 'blog/forum': -1.0, 'onion': 0.0, 'unknown': 0.0}
+
+
+def extract_page_date(raw, doc=None):
+    """Best-effort publication date (YYYY-MM-DD) from meta tags, time[datetime], or JSON-LD."""
+    if doc:
+        for m in doc.find_all('meta'):
+            key = (m.get('property') or m.get('name') or m.get('itemprop') or '').lower()
+            if key in ('article:published_time', 'og:published_time', 'datepublished', 'date', 'pubdate', 'dc.date', 'dc.date.issued'):
+                hit = DATE_RE.search(m.get('content') or '')
+                if hit: return hit.group(1)
+        for t in doc.find_all('time'):
+            hit = DATE_RE.search(t.get('datetime') or '')
+            if hit: return hit.group(1)
+    m = re.search(r'"datePublished"\s*:\s*"(20\d{2}-\d{2}-\d{2})', raw[:100000], re.I)
+    return m.group(1) if m else ''
+
+
+def fts_query(text):
+    """Safe OR-joined SQLite FTS5 query from meaningful alphanumeric terms."""
+    toks = []
+    for w in re.findall(r'[A-Za-z0-9]{3,}', text.lower()):
+        if w not in STOP and w not in toks: toks.append(w)
+        if len(toks) >= 16: break
+    return ' OR '.join(f'"{t}"' for t in toks)
+
+
 class Scout:
     PROFILES = PROFILES
 
@@ -114,16 +236,26 @@ class Scout:
         hosts = sorted({urlsplit(e.cfg['search_url'].replace('{q}', 'x')).hostname for e in self.engines.values() if e.cfg.get('session_cookies')})
         self.cookies = http.cookiejar.CookieJar(http.cookiejar.DefaultCookiePolicy(allowed_domains=hosts or ['cookies.invalid']))
         self.lock = threading.Lock()                 # engines are searched, and pages fetched ahead, in parallel threads
+        self._local = threading.local()              # per-thread last_final / onion_location (no races across parallel threads)
+        self._ssl_ctx = None                         # cached TLS context (don't reload CA bundle on every fetch)
         self.pool = ThreadPoolExecutor(max_workers=PREFETCH, thread_name_prefix='page'); self.inflight = {}
         self.timing = {'model_s': 0.0, 'net_wait_s': 0.0}   # where the run's time goes: Qwen vs waiting for Tor/WARP
         self.extras = extras if extras is not None else X.Extras(HERE / 'deps')
-        self.cleaned = 0
+        self.cleaned = 0; self.dead_engines = set(); self.seen_simhashes = {}; self.mirrors_skipped = 0
+        self.wayback_used = 0; self.archived_pages = 0
         self.t0 = clock(); self.bytes = 0; self.tokens = {'prompt': 0, 'completion': 0}; self.calls = 0
-        self.used = {'web': 0, 'onion': 0}; self.pages = {}; self.notes = []; self.searches = []
+        self.used = {'web': 0, 'onion': 0}; self.pages = {}; self.notes = []; self.searches = []; self.round = 0
         self.blocked_hosts = set(); self.events = []; self.rejected_quotes = 0; self.unsupported = 0; self.blocked_counts = {}
-        self.db = sqlite3.connect(':memory:')        # local page index (FTS5 when available); vanishes with the VM
-        try: self.db.execute('CREATE VIRTUAL TABLE pages USING fts5(url, title, body)'); self.fts = True
-        except sqlite3.OperationalError: self.db.execute('CREATE TABLE pages (url, title, body)'); self.fts = False
+        self.db = sqlite3.connect(':memory:')        # local page & passage index (FTS5 when available); vanishes with the VM
+        self.page_chunks = {}                        # fallback / ordered chunk storage per URL
+        try:
+            self.db.execute('CREATE VIRTUAL TABLE pages USING fts5(url, title, body)')
+            self.db.execute('CREATE VIRTUAL TABLE chunks USING fts5(url UNINDEXED, idx UNINDEXED, body)')
+            self.fts = True
+        except sqlite3.OperationalError:
+            self.db.execute('CREATE TABLE pages (url, title, body)')
+            self.db.execute('CREATE TABLE chunks (url, idx, body)')
+            self.fts = False
         self.transcript = open(self.out / 'transcript.jsonl', 'w')
 
     # ---------------------------------------------------------------- budget and logging
@@ -134,24 +266,39 @@ class Scout:
         self.events.append(dict(t=round(self.clock() - self.t0, 1), kind=kind, **kw))
 
     # ---------------------------------------------------------------- the three actions
+    def _get_ssl_ctx(self):
+        with self.lock:
+            if self._ssl_ctx is None:
+                ca = next((f for f in CA_FILES if os.path.isfile(f) and os.path.getsize(f) > 0), None)
+                self._ssl_ctx = ssl.create_default_context(cafile=ca)
+            return self._ssl_ctx
+
     def _http_get(self, url, timeout):
-        ca = next((f for f in CA_FILES if os.path.isfile(f) and os.path.getsize(f) > 0), None)
-        ctx = ssl.create_default_context(cafile=ca)                              # normal certificate checks, explicit bundle
+        ctx = self._get_ssl_ctx()                                                # cached certificate bundle & TLS context
         opener = urllib.request.build_opener(urllib.request.ProxyHandler(), urllib.request.HTTPSHandler(context=ctx), NoDowngrade(),
                                              urllib.request.HTTPCookieProcessor(self.cookies))
         req = urllib.request.Request(url, headers={'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.5',
                                                    'Accept': 'text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8'})
         with opener.open(req, timeout=timeout) as r:
             ctype = (r.headers.get('Content-Type') or '').split(';')[0].strip().lower()
-            if ctype and ctype not in TEXT_TYPES: raise ValueError(f'content type {ctype} not allowed (text only)')
+            allow_pdf = bool(self.extras and getattr(self.extras, 'pdf', None))
+            if ctype and ctype not in TEXT_TYPES and not (allow_pdf and ctype == 'application/pdf'):
+                raise ValueError(f'content type {ctype} not allowed (text only)')
+            ol = parse_onion_location(r.headers.get('Onion-Location'))
+            if ol: self._local.last_onion_location = ol
             data = r.read(PAGE_CAP + 1)
             if len(data) > PAGE_CAP: data = data[:PAGE_CAP]
+            if ctype == 'application/pdf' or data.startswith(b'%PDF-'):
+                if not allow_pdf: raise ValueError('content type application/pdf not allowed (text only)')
+                extracted = self.extras.extract_pdf(data)
+                if not extracted: raise ValueError('PDF contained no extractable text')
+                return extracted, 'text/plain', len(data), r.geturl()
             cs = r.headers.get_content_charset() or 'utf-8'
             return data.decode(cs, 'replace'), ctype, len(data), r.geturl()
 
     def fetch(self, url):
         text, final = self._get(url)
-        with self.lock: self.last_final = final
+        self._local.last_final = final
         return text
 
     def _get(self, url):
@@ -161,6 +308,7 @@ class Scout:
         if sp.hostname in self.blocked_hosts: raise ValueError('site blocked')
         if self.bytes > self.budget['mbytes'] * 2**20: raise BudgetSpent('download budget')
         self.check_time()
+        self._local.last_onion_location = None
         timeout = 90 if (self.network == 'tor') else 30
         got = self.fetch_raw(url, timeout)
         text, ctype, n = got[:3]
@@ -178,11 +326,12 @@ class Scout:
         try:
             fut = self.inflight.pop(url, None)
             return fut.result() if fut else self._get(url)
-        finally: self.timing['net_wait_s'] += self.clock() - t
+        finally:
+            dt = self.clock() - t
+            with self.lock: self.timing['net_wait_s'] += dt
 
     def order(self, question, cands):
-        """Rank candidates: the reranker model when imported (cross-encoder, question vs title + snippet), else word overlap.
-        Verified labels move up and 'warning' labels down either way."""
+        """Rank candidates with RRF + authority tier (sources.toml) + multi-engine consensus + cross-encoder."""
         base = rank(question, cands)
         rr = self.extras.rr if self.extras else None
         if not rr or len(base) < 2: return base
@@ -191,17 +340,56 @@ class Scout:
         try: sc = rr.score(question, [f"{c['title']}. {c['snippet']}"[:600] for c in top])
         except Exception as x: self.event('rerank_failed', why=f'{x.__class__.__name__}: {str(x)[:200]}'); return base
         self.event('reranked', n=len(top), seconds=round(self.clock() - t, 2))
-        adj = [v + (1.0 if c['label'] == 'verified' else 0) - (2.0 if c['marked'] else 0) for v, c in zip(sc, top)]
+        # Blend cross-encoder rank with base rank (RRF) + authority tier + consensus + verified/warning label.
+        rr_order = sorted(range(len(top)), key=lambda i: -sc[i])
+        rr_rank = {i: r for r, i in enumerate(rr_order)}
+        adj = []
+        for i, c in enumerate(top):
+            tier = source_tier(c['url'], c.get('label', ''))
+            rrf = (2.0 / (20 + rr_rank[i])) + (0.4 / (20 + i))
+            bonus = (0.015 * TIER_BOOST.get(tier, 0.0)
+                     + 0.01 * (c.get('consensus', 1) - 1)
+                     - (0.03 if c.get('marked') else 0.0))
+            adj.append(rrf + bonus)
         return [c for _, c in sorted(zip(adj, top), key=lambda z: -z[0])] + rest
 
-    def search(self, kind, query):
+    def check_engines(self, probe='securedrop'):
+        """Optional pre-run probe: skip engines that error out on a benign query."""
+        active = list(self.engines.values())
+        if not active: return {}
+        def one(e):
+            t = self.clock()
+            try: res = e.search(self.fetch, probe); return e.name, len(res), None, round(self.clock() - t, 1)
+            except Exception as x: return e.name, 0, f'{x.__class__.__name__}: {str(x)[:160]}', round(self.clock() - t, 1)
+        with ThreadPoolExecutor(max_workers=len(active), thread_name_prefix='health') as pool:
+            rows = list(pool.map(one, active))
+        status = {}
+        for name, n, err, sec in rows:
+            status[name] = dict(ok=err is None, n=n, error=err, seconds=sec)
+            if err:
+                self.dead_engines.add(name); self.event('engine_unhealthy', engine=name, error=err, seconds=sec)
+        return status
+
+    def search(self, kind, query, params=None):
         cat = blocked(query)
         if cat: self.event('query_blocked', category=cat); self.blocked_counts[cat] = self.blocked_counts.get(cat, 0) + 1; return []
-        engines = [e for e in self.engines.values() if e.kind == kind]
+        engines = [e for e in self.engines.values() if e.kind == kind and e.name not in self.dead_engines]
 
         def one(e):                                   # runs in a thread: one engine, one query
             t = self.clock()
-            try: return e.search(self.fetch, query), None, t, self.clock()
+            try:
+                res = e.search(self.fetch, query, params=params) if params else e.search(self.fetch, query)
+                # Auto page-2 fallback when page 1 returned fewer than 4 hits on a pageno-capable engine.
+                if (len(res) < 4 and 'pageno' in (e.cfg.get('supports_params') or ())
+                        and not (params and params.get('pageno')) and self.job.get('auto_page2', True)):
+                    p2 = dict(params or {}, pageno=2)
+                    try:
+                        more = e.search(self.fetch, query, params=p2)
+                        seen_u = {r['url'] for r in res}
+                        res = res + [r for r in more if r['url'] not in seen_u]
+                    except BudgetSpent: raise
+                    except Exception: pass
+                return res, None, t, self.clock()
             except BudgetSpent as x: return [], x, t, self.clock()
             except Exception as x: return [], f'{x.__class__.__name__}: {str(x)[:200]}', t, self.clock()
 
@@ -210,9 +398,11 @@ class Scout:
           if len(engines) > 1:                          # all engines at once; results merged in engine order, not arrival order
             with ThreadPoolExecutor(max_workers=len(engines), thread_name_prefix='engine') as pool: answers = list(pool.map(one, engines))
           else: answers = [one(e) for e in engines]
-        finally: self.timing['net_wait_s'] += self.clock() - t0
+        finally:
+            dt = self.clock() - t0
+            with self.lock: self.timing['net_wait_s'] += dt
         if len(engines) > 1: self.event('parallel_search', search=kind, engines=len(engines), seconds=round(self.clock() - t0, 1))
-        merged, seen = [], set()
+        merged, by_url = [], {}
         for e, (res, err, t, t_end) in zip(engines, answers):
             if isinstance(err, BudgetSpent): raise err
             kept = []
@@ -224,7 +414,16 @@ class Scout:
             self.searches.append(dict(round=self.round, kind=kind, engine=e.name, query=query, n=len(res), error=err,
                                       seconds=round(t_end - t, 1), results=res))
             for r in res:
-                if r['url'] not in seen: seen.add(r['url']); merged.append(r)
+                key = canon_url(r['url'])
+                if key in by_url:
+                    prev = by_url[key]
+                    if e.name not in prev['engines']:
+                        prev['engines'].append(e.name); prev['consensus'] = len(prev['engines'])
+                    if not prev.get('snippet') and r.get('snippet'): prev['snippet'] = r['snippet']
+                    if prev.get('label') != 'verified' and r.get('label') == 'verified': prev['label'] = 'verified'; prev['marked'] = False
+                else:
+                    item = dict(r, engines=[e.name], consensus=1)
+                    by_url[key] = item; merged.append(item)
         return merged
 
     def add_note(self, claim, quote, page):
@@ -258,11 +457,8 @@ class Scout:
             finally: self.timing['model_s'] += self.clock() - t
             self.calls += 1; self.tokens['prompt'] += pt; self.tokens['completion'] += ct
             self.transcript.write(json.dumps({'task': task, 'attempt': attempt, 'prompt': prompt[:20000], 'answer': text[:20000]}) + '\n')
-            m = re.search(r'\{.*\}', text, re.S)
-            try:
-                obj = json.loads(m.group(0)) if m else None
-                if isinstance(obj, dict): return obj
-            except ValueError: pass
+            obj = first_json(text)
+            if isinstance(obj, dict): return obj
             msgs += [{'role': 'assistant', 'content': text[:4000]}, {'role': 'user', 'content': 'That was not one valid JSON object. Reply again with only the JSON object.'}]
         self.event('bad_json', task=task); return {}
 
@@ -273,9 +469,11 @@ class Scout:
         if not kinds: return []
         lim = ', '.join(f'{min(left[k], 4)} "{k}" quer{"y" if min(left[k], 4) == 1 else "ies"}' for k in kinds)
         example = json.dumps({'queries': [{'kind': k, 'q': 'short keyword query'} for k in kinds]})
-        prompt = (f'Research question:\n{question}\n\nWrite exactly {lim}. "web" queries go to normal web search engines; '
-                  f'"onion" queries go to Tor onion-site search engines (Ahmia, VormWeb), which match keywords in page titles, '
-                  f'so use 1-3 plain keywords there.\nReturn only: {example}')
+        prompt = (f'Research question:\n{question}\n\nWrite exactly {lim}. Never copy the full question; use concise search terms '
+                  f'and distinct phrasings. For "web" queries you may optionally include "categories" ("news", "science", "it"), '
+                  f'"time_range" ("month" or "year" for recent topics), or "language" (e.g. "fa", "ru", "zh" for country-specific questions). '
+                  f'For "onion" queries, Tor engines match plain title keywords, so use 1-3 concrete noun/entity words (no "which"/"how"/"safely").\n'
+                  f'Return only: {example}')
         got = self._take_queries(self.ask('plan', prompt, 600).get('queries'), kinds)
         if not got:
             got = self._take_queries(self.ask('plan-retry', prompt + '\nThe "queries" list is required and must not be empty.', 600).get('queries'), kinds)
@@ -287,26 +485,114 @@ class Scout:
 
     def _take_queries(self, qs, kinds):
         out = []
+        self.query_params = getattr(self, 'query_params', {})
         for q in qs or []:
             if not isinstance(q, dict): continue
             k, text = q.get('kind'), ' '.join(str(q.get('q', '')).split())[:200]
             if k in kinds and text and self.used[k] < self.budget['queries'][k] and per_round_ok(out, k):
                 self.used[k] += 1; out.append((k, text))
+                ps = {pk: q[pk] for pk in ('categories', 'language', 'pageno', 'time_range') if q.get(pk) not in (None, '')}
+                if ps: self.query_params[(k, text)] = ps
         return out
 
     def choose(self, question, cands, k):
         room = self.budget['pages'] - len(self.pages)
         if room <= 0 or not cands: return []
         shown = cands[:20]
-        lines = '\n'.join(f'[{i}] ({c["kind"]}, {c["engine"]}{", " + c["label"] if c["label"] else ""}) {c["title"]} — {c["url"]}\n    {c["snippet"][:240]}'
+        def tag_str(c):
+            parts = [c['kind'], c['engine']]
+            tier = source_tier(c['url'], c.get('label', ''))
+            if tier not in ('unknown', 'onion'): parts.append(tier)
+            if c.get('label'): parts.append(c['label'])
+            if c.get('consensus', 1) > 1: parts.append(f'x{c["consensus"]}')
+            return ', '.join(parts)
+        lines = '\n'.join(f'[{i}] ({tag_str(c)}) {c["title"]} — {c["url"]}\n    {c["snippet"][:240]}'
                           for i, c in enumerate(shown))
         k = min(room, k)
         r = self.ask('choose', f'Research question:\n{question}\n\nSearch results:\n{lines}\n\nPick up to {k} results most likely to '
-                               f'contain solid, specific information. Prefer primary sources. Avoid results marked "warning" unless '
-                               f'nothing else fits.\nReturn {{"read": [result numbers]}}')
+                               f'contain solid, specific information. Prefer primary/official sources, distinct sites, and results '
+                               f'found by multiple engines (x2+). Avoid results marked "warning" or "blog/forum" when stronger sources exist.\n'
+                               f'Return {{"read": [result numbers]}}')
         ids = [i for i in r.get('read', []) if isinstance(i, int) and 0 <= i < len(shown)]
         if not ids: ids = list(range(min(k, len(shown))))           # fallback: engine order
         return [shown[i] for i in dict.fromkeys(ids)][:k]
+
+    def index_page(self, url, text):
+        chs = chunk_text(text)
+        self.page_chunks[url] = chs
+        if chs:
+            self.db.executemany('INSERT INTO chunks (url, idx, body) VALUES (?, ?, ?)',
+                                [(url, i, c) for i, c in enumerate(chs)])
+
+    def top_passages(self, query, url=None, limit=8, max_chars=PAGE_CHARS):
+        """Return the highest-scoring passages for `query` (FTS5 BM25 + optional reranker), in document order."""
+        hits = []
+        fq = fts_query(query)
+        if self.fts and fq:
+            try:
+                if url:
+                    rows = self.db.execute(
+                        'SELECT url, idx, body, bm25(chunks) AS sc FROM chunks WHERE chunks MATCH ? AND url = ? ORDER BY sc LIMIT ?',
+                        (fq, url, max(limit * 3, 24))).fetchall()
+                else:
+                    rows = self.db.execute(
+                        'SELECT url, idx, body, bm25(chunks) AS sc FROM chunks WHERE chunks MATCH ? ORDER BY sc LIMIT ?',
+                        (fq, max(limit * 3, 24))).fetchall()
+                hits = [(r[0], int(r[1]), r[2], -float(r[3])) for r in rows]
+            except sqlite3.OperationalError:
+                hits = []
+        if not hits:
+            qwords = {w for w in re.findall(r'[a-z0-9]{3,}', query.lower()) if w not in STOP}
+            urls = [url] if url else list(self.page_chunks)
+            for u in urls:
+                for i, c in enumerate(self.page_chunks.get(u, [])):
+                    cw = set(re.findall(r'[a-z0-9]{3,}', c.lower()))
+                    sc = len(qwords & cw)
+                    if sc > 0 or i == 0: hits.append((u, i, c, float(sc)))
+            hits.sort(key=lambda x: (-x[3], x[1]))
+            hits = hits[:max(limit * 3, 24)]
+        rr = self.extras.rr if self.extras else None
+        if rr and len(hits) > 1:
+            cand = hits[:24]
+            try:
+                scs = rr.score(query, [h[2][:1000] for h in cand])
+                hits = [(u, i, b, float(s)) for (u, i, b, _), s in sorted(zip(cand, scs), key=lambda z: -z[1])]
+            except Exception as x:
+                self.event('rerank_failed', why=f'passages: {x.__class__.__name__}: {str(x)[:160]}')
+        picked, total = [], 0
+        for h in hits:
+            if len(picked) >= limit: break
+            add = len(h[2]) + (7 if picked else 0)
+            if picked and total + add > max_chars: continue
+            picked.append(h); total += add
+        if not picked and url and self.page_chunks.get(url):
+            return self.page_chunks[url][0][:max_chars]
+        picked.sort(key=lambda h: (h[0], h[1]))
+        return '\n[...]\n'.join(h[2] for h in picked)[:max_chars]
+
+    def _wayback_get(self, url):
+        """Fetch the latest HTTP-200 Wayback snapshot for a blocked/dead clear-web page, capped per run."""
+        with self.lock:
+            if self.wayback_used >= WAYBACK_CAP: return None
+            self.wayback_used += 1
+        sp = urlsplit(url)
+        if sp.scheme not in ('http', 'https') or not sp.hostname or sp.hostname.endswith('.onion'): return None
+        if sp.hostname == 'web.archive.org' or sp.hostname in self.blocked_hosts: return None
+        from urllib.parse import quote
+        cdx_url = (f'https://web.archive.org/cdx/search/cdx?url={quote(url, safe="")}'
+                   f'&output=json&limit=-1&fl=timestamp,original&filter=statuscode:200')
+        try:
+            cdx_raw, _ = self._get(cdx_url)
+            rows = json.loads(cdx_raw)
+            if not isinstance(rows, list) or len(rows) < 2 or len(rows[-1]) < 2: return None
+            ts, orig = str(rows[-1][0]), str(rows[-1][1])
+            if not re.fullmatch(r'\d{14}', ts) or not orig.startswith(('http://', 'https://')): return None
+            wb_url = f'https://web.archive.org/web/{ts}id_/{orig}'
+            body, final = self._get(wb_url)
+            date_str = f'{ts[:4]}-{ts[4:6]}-{ts[6:8]}'
+            return body, final, date_str
+        except BudgetSpent: raise
+        except Exception: return None
 
     def load(self, cand):
         """Fetch and parse one page (onion https -> http retry). Returns (page, text, doc) or None; logs why it failed."""
@@ -318,7 +604,7 @@ class Scout:
         if sp.scheme == 'http' and not onion and self.network == 'tor':
             # clear-web http over Tor can be read and rewritten by the exit relay: use https; plain http only as a logged fallback
             tries = ['https://' + url[len('http://'):], url]
-        raw = None
+        raw = None; archive_date = None
         for u in tries:
             try:
                 got, final = self._get_waiting(u)
@@ -331,34 +617,84 @@ class Scout:
                 break
             except BudgetSpent: raise
             except Exception as x: self.event('fetch_failed', url=u, why=f'{x.__class__.__name__}: {str(x)[:200]}')
+        # Wayback CDX fallback for dead/Tor-blocked clear-web pages (same network mode; never mixes WARP and Tor).
+        if raw is None and not onion and self.job.get('wayback_fallback', True):
+            wb = self._wayback_get(cand['url'])
+            if wb:
+                raw, url, archive_date = wb
+                self.archived_pages += 1
+                self.event('archive_fallback', url=cand['url'][:200], archive_date=archive_date, archive_url=url[:200])
         if raw is None: return None
+        # Post-redirect deduplication: Excavator click-throughs and aliases can land on an already-read URL.
+        if url in self.pages or any(url.rstrip('/').lower() == p.rstrip('/').lower() for p in self.pages):
+            self.event('duplicate_url_skipped', url=url[:200]); return None
         doc = minidom.parse(raw) if '<' in raw[:2000] else None
         title = (doc.find('title').text() if doc and doc.find('title') else cand['title'])[:300]
+        if archive_date: title = f'[Archived {archive_date}] {title}'[:300]
         text = doc.find('body').text('\n') if doc and doc.find('body') else (doc.text('\n') if doc else raw)
-        cat = blocked(title + ' ' + text[:20000])
+        cat = blocked(title + ' ' + text)                                 # scan the full page text, not just the first 20k chars
         if cat:
             self.blocked_counts[cat] = self.blocked_counts.get(cat, 0) + 1
             self.blocked_hosts.add(urlsplit(url).hostname); self.event('page_blocked', host=urlsplit(url).hostname, category=cat); return None
         if len(' '.join(text.split())) < MIN_TEXT:
             self.event('fetch_failed', url=url, why='almost no text (JavaScript-only or error page)'); return None
+        meta_date = extract_page_date(raw, doc); meta_author = ''; meta_lang = ''
         if doc and self.extras and self.extras.trafilatura:           # main text only: no menus, footers or cookie banners
-            main = self.extras.clean(raw, url)
+            meta = self.extras.extract_meta(raw, url) if hasattr(self.extras, 'extract_meta') else None
+            main = meta['text'] if meta else self.extras.clean(raw, url)
+            if meta:
+                meta_date = meta_date or meta.get('date') or ''
+                meta_author = meta.get('author') or ''
+                meta_lang = meta.get('lang') or ''
             n_main, n_full = len(' '.join((main or '').split())), len(' '.join(text.split()))
             if n_main >= MIN_TEXT and n_main >= 0.3 * n_full: text = main; self.cleaned += 1   # not when it throws away most of the page (lists, directories)
+        # Near-duplicate / mirror collapse (e.g. cloned .onion sites).
+        sh = simhash64(text) if len(text) >= 400 else 0
+        if sh:
+            for prev_url, prev_sh in self.seen_simhashes.items():
+                if urlsplit(prev_url).hostname != urlsplit(url).hostname or prev_url != url:
+                    dist = hamming(sh, prev_sh)
+                    if dist <= 6:
+                        self.mirrors_skipped += 1
+                        self.event('mirror_skipped', url=url[:200], same_as=prev_url[:200], dist=dist)
+                        return None
+            self.seen_simhashes[url] = sh
+        ol = getattr(self._local, 'last_onion_location', None)
+        if not ol and doc:
+            for m in doc.find_all('meta'):
+                if (m.get('http-equiv') or '').lower() == 'onion-location':
+                    ol = parse_onion_location(m.get('content'))
+                    if ol: break
+        if ol:
+            self.event('onion_location', url=url[:200], onion=ol)
+            if not hasattr(self, 'discovered_onions'): self.discovered_onions = []
+            if self.network == 'tor' and ol not in self.pages and all(d['url'] != ol for d in self.discovered_onions):
+                self.discovered_onions.append(dict(url=ol, title=f'{title} (official Onion-Location)', snippet='',
+                                                   kind='onion', label='verified', engine='onion-location', marked=False, consensus=2))
         sha = hashlib.sha256(raw.encode('utf-8', 'replace')).hexdigest()
         page = dict(url=url, title=title, sha256=sha, fetched=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), kind=cand['kind'],
-                    label=cand['label'], engine=cand['engine'], chars=len(text), norm=norm(text))
+                    label=cand['label'], engine=cand['engine'], chars=len(text), norm=norm(text),
+                    simhash=f'{sh:016x}' if sh else '', onion_location=ol or '', archive_date=archive_date or '',
+                    published=meta_date or archive_date or '', author=meta_author[:120], lang=meta_lang[:16],
+                    tier=source_tier(url, cand.get('label', '')))
         self.pages[url] = page
         self.db.execute('INSERT INTO pages VALUES (?, ?, ?)', (url, title, text))
+        self.index_page(url, text)
         return page, text, doc
 
     def read(self, question, cand):
         got = self.load(cand)
         if not got: return False
         page, text, _ = got; url, title = page['url'], page['title']
-        r = self.ask('summarize', f'Research question:\n{question}\n\nPage: {title}\nURL: {url}\n---\n{text[:PAGE_CHARS]}\n---\n'
+        if len(text) > PAGE_CHARS:
+            view = self.top_passages(question, url=url, max_chars=PAGE_CHARS)
+            self.event('passages_selected', url=url[:200], chars=len(view), total=len(text))
+        else:
+            view = text
+        r = self.ask('summarize', f'Research question:\n{question}\n\nPage: {title}\nURL: {url}\n---\n{view}\n---\n'
                                   f'Summarise what this page says that is relevant, and give up to 5 notes. Each note is a short claim '
-                                  f'plus an EXACT quote copied word for word from the page text above (no paraphrase).\n'
+                                  f'plus an EXACT quote copied word for word from the page text above (no paraphrase). '
+                                  f'IMPORTANT: each claim may ONLY restate facts directly stated in its quote — do not add names, numbers, dates, or conclusions not in the quote.\n'
                                   f'Return {{"relevant": true|false, "summary": "...", "notes": [{{"claim": "...", "quote": "..."}}]}}', 2000)
         page['summary'] = ' '.join(str(r.get('summary', '')).split())[:2000]
         cand_notes = []
@@ -411,27 +747,60 @@ class Scout:
         q = self.job['question']; status = 'complete'
         self.round = 1
         try:
+            if self.job.get('health_check'): self.check_engines()
             queries = self.plan(q)
             while queries:
                 cands = []
                 for kind, text in queries:
-                    cands += [c for c in self.search(kind, text) if c['url'] not in self.pages]
+                    ps = getattr(self, 'query_params', {}).pop((kind, text), None)
+                    cands += [c for c in self.search(kind, text, params=ps) if c['url'] not in self.pages]
+                # Include officially advertised Onion-Location mirrors discovered on clear-web pages.
+                for od in getattr(self, 'discovered_onions', []):
+                    if od['url'] not in self.pages: cands.append(od)
                 cands = self.order(q, dedupe(cands))
                 kinds = [k for k in ('web', 'onion') if any(c['kind'] == k for c in cands)]
-                room = self.budget['pages'] - len(self.pages)
-                share = max(1, min(room, self.budget['pages'] // max(1, self.budget['rounds'])) // max(1, len(kinds)))
-                for k in kinds:                     # each kind gets its share, so onion results are read too
+                round_budget = min(self.budget['pages'] - len(self.pages), self.budget['pages'] // max(1, self.budget['rounds']))
+                share = max(1, round_budget // max(1, len(kinds)))
+                remaining = round_budget
+                tried_urls = set()
+                queues = {}
+                for k in kinds:                     # pass 1: each kind gets its fair share (web first, then onion)
                     kc = [c for c in cands if c['kind'] == k]
-                    picks = self.choose(q, kc, share)
+                    want = min(share, remaining, self.budget['pages'] - len(self.pages))
+                    if want <= 0: continue
+                    picks = self.choose(q, kc, want)
+                    raw_q = picks + [c for c in kc if c not in picks]
+                    # Domain diversity: prefer one page per hostname in pass 1; duplicates stay queued for pass 2 backfill.
+                    seen_h, first_h, dup_h = set(), [], []
+                    for c in raw_q:
+                        h = (urlsplit(c['url']).hostname or '').lower()
+                        if h in seen_h: dup_h.append(c)
+                        else: seen_h.add(h); first_h.append(c)
+                    queue = first_h + dup_h
+                    queues[k] = queue
                     got = tries = 0
-                    queue = picks + [c for c in kc if c not in picks]     # Qwen's picks first, then the next ranked results
                     for i, c in enumerate(queue):
-                        if got >= share or tries >= share + FALLBACKS or len(self.pages) >= self.budget['pages']: break
-                        if c['url'] in self.pages or urlsplit(c['url']).hostname in self.blocked_hosts: continue
-                        ahead = [x['url'] for x in queue[i:] if x['url'] not in self.pages][:min(PREFETCH, share - got + 1)]
+                        if got >= want or tries >= want + FALLBACKS or len(self.pages) >= self.budget['pages']: break
+                        if c['url'] in self.pages or c['url'] in tried_urls or urlsplit(c['url']).hostname in self.blocked_hosts: continue
+                        ahead = [x['url'] for x in queue[i:] if x['url'] not in self.pages and x['url'] not in tried_urls][:min(PREFETCH, want - got + 1)]
                         self.prefetch(ahead)                              # this page and the next ones download in parallel
-                        tries += 1
+                        tried_urls.add(c['url']); tries += 1
                         if self.read(q, c): got += 1
+                    remaining -= got
+                # pass 2: if a kind ran dry (e.g. dead onion sites), roll unused slots to kinds that still have unread candidates
+                if remaining > 0 and len(self.pages) < self.budget['pages']:
+                    backfill_got = 0
+                    for k in kinds:
+                        extra_cands = [c for c in queues.get(k, []) if c['url'] not in self.pages and c['url'] not in tried_urls and urlsplit(c['url']).hostname not in self.blocked_hosts]
+                        if not extra_cands: continue
+                        tries = 0
+                        for i, c in enumerate(extra_cands):
+                            if remaining <= 0 or tries >= remaining + FALLBACKS or len(self.pages) >= self.budget['pages']: break
+                            ahead = [x['url'] for x in extra_cands[i:] if x['url'] not in self.pages][:min(PREFETCH, remaining + 1)]
+                            self.prefetch(ahead)
+                            tried_urls.add(c['url']); tries += 1
+                            if self.read(q, c): remaining -= 1; backfill_got += 1
+                    if backfill_got: self.event('budget_rolled_over', filled=backfill_got, remaining=remaining)
                 if self.round >= self.budget['rounds']: break
                 self.round += 1
                 queries = self.gaps(q)
@@ -442,6 +811,21 @@ class Scout:
         self.write(rep, status)
         return status
 
+    def save_state(self, path=None):
+        """Save resumable engine state (pages metadata, notes, queries, counters) to state.json."""
+        p = Path(path or (self.out / 'state.json'))
+        st = dict(
+            version=2, question=self.job['question'], network=self.network, round=self.round,
+            used=self.used, bytes=self.bytes, calls=self.calls, tokens=self.tokens,
+            notes=self.notes, searches=self.searches,
+            pages={u: {k: v for k, v in pg.items() if k != 'norm'} for u, pg in self.pages.items()},
+            blocked_hosts=sorted(self.blocked_hosts), dead_engines=sorted(self.dead_engines),
+            rejected_quotes=self.rejected_quotes, unsupported=self.unsupported,
+            mirrors_skipped=self.mirrors_skipped, archived_pages=self.archived_pages,
+        )
+        p.write_text(json.dumps(st, ensure_ascii=False, indent=1))
+        return p
+
     def write(self, rep, status):
         self.pool.shutdown(wait=False, cancel_futures=True)
         def jl(name, rows):
@@ -450,6 +834,9 @@ class Scout:
         jl('dossier.jsonl', self.notes)
         jl('searches.jsonl', self.searches)
         jl('pages.jsonl', [{k: v for k, v in p.items() if k != 'norm'} for p in self.pages.values()])
+        if self.job.get('export_snapshots'):
+            jl('snapshots.jsonl', [{'page_sha256': p['sha256'], 'url': p['url'], 'text': '\n'.join(self.page_chunks.get(p['url'], []))}
+                                   for p in self.pages.values()])
         (self.out / 'report.md').write_text(rep)
         run = dict(question=self.job['question'], profile=self.job.get('profile', 'short'), network=self.network, status=status,
                    budget=self.budget, rounds=self.round, used_queries=self.used, pages=len(self.pages), notes=len(self.notes),
@@ -459,7 +846,9 @@ class Scout:
                    blocked_by_category=self.blocked_counts, blocklist_rules=len(BLOCKLIST),
                    timing=dict(model_s=round(self.timing['model_s'], 1), net_wait_s=round(self.timing['net_wait_s'], 1),
                                other_s=round(max(0.0, self.clock() - self.t0 - self.timing['model_s'] - self.timing['net_wait_s']), 1)),
-                   extras=(self.extras.status if self.extras else {'extras': 'off'}), pages_cleaned=self.cleaned)
+                   extras=(self.extras.status if self.extras else {'extras': 'off'}), pages_cleaned=self.cleaned,
+                   dead_engines=sorted(self.dead_engines), mirrors_skipped=self.mirrors_skipped,
+                   archived_pages=self.archived_pages)
         (self.out / 'run.json').write_text(json.dumps(run, indent=1))
         self.transcript.close()
 
@@ -468,19 +857,33 @@ def per_round_ok(out, k): return sum(1 for kk, _ in out if kk == k) < 4
 
 
 def dedupe(cands):
-    seen, out = set(), []
+    by_key, out = {}, []
     for c in cands:
-        key = c['url'].rstrip('/').lower()
-        if key not in seen: seen.add(key); out.append(c)
+        key = canon_url(c['url'])
+        if key in by_key:
+            prev = by_key[key]
+            engs = set(prev.get('engines') or [prev.get('engine', '')])
+            new_engs = set(c.get('engines') or [c.get('engine', '')])
+            merged_engs = sorted(e for e in (engs | new_engs) if e)
+            prev['engines'] = merged_engs; prev['consensus'] = len(merged_engs)
+            if not prev.get('snippet') and c.get('snippet'): prev['snippet'] = c['snippet']
+            if prev.get('label') != 'verified' and c.get('label') == 'verified': prev['label'] = 'verified'; prev['marked'] = False
+        else:
+            item = dict(c)
+            engs = sorted(set(item.get('engines') or ([item['engine']] if item.get('engine') else [])))
+            item['engines'] = engs; item['consensus'] = max(1, len(engs))
+            by_key[key] = item; out.append(item)
     return out
 
 
 def rank(question, cands):
-    """Cheap first pass before Qwen chooses: word overlap with the question, verified labels up, 'warning' labels down."""
+    """First-pass ranking: word overlap + authority tier (sources.toml) + engine consensus + verified/warning."""
     words = {w for w in re.findall(r'\w{3,}', question.lower())}
     def score(c):
         t = set(re.findall(r'\w{3,}', (c['title'] + ' ' + c['snippet']).lower()))
-        return len(words & t) + (2 if c['label'] == 'verified' else 0) - (2 if c['marked'] else 0)
+        tier = source_tier(c['url'], c.get('label', ''))
+        return (len(words & t) + (2 if c['label'] == 'verified' else 0) - (2 if c['marked'] else 0)
+                + (c.get('consensus', 1) - 1) + TIER_BOOST.get(tier, 0.0))
     return sorted(cands, key=score, reverse=True)
 
 

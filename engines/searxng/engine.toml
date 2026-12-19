@@ -4,3 +4,4 @@ kind = "web"
 network = "service"
 search_url = "http://searxng.cachy/search?q={q}&format=json&safesearch=0"
 max_results = 15
+supports_params = ["categories", "language", "pageno", "time_range"]

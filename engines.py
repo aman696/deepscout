@@ -16,7 +16,10 @@ from pathlib import Path
 from urllib.parse import quote_plus, urlencode, urlsplit
 
 NOW = None       # tests pin the clock here (epoch seconds)
-KEYS = {'name', 'description', 'kind', 'network', 'search_url', 'home_url', 'max_results', 'skip_labels', 'mark_labels', 'enabled', 'filtered', 'session_cookies', 'max_age_days'}
+KEYS = {'name', 'description', 'kind', 'network', 'search_url', 'home_url', 'max_results', 'skip_labels', 'mark_labels',
+        'enabled', 'filtered', 'session_cookies', 'max_age_days', 'supports_params', 'static'}
+ALLOWED_PARAMS = {'categories', 'language', 'pageno', 'time_range'}
+TIME_RANGES = {'day', 'week', 'month', 'year'}
 KINDS = {'web', 'onion'}
 NETWORKS = {'service', 'warp', 'tor'}
 LABELS = {'', 'verified', 'warning', 'unverified', 'risky'}
@@ -36,9 +39,13 @@ class Engine:
         if not NAME_RE.fullmatch(str(cfg.get('name', ''))) or cfg['name'] != folder.name: raise EngineError(f'{folder.name}: name must match the folder')
         if cfg.get('kind') not in KINDS: raise EngineError(f'{folder.name}: kind must be web or onion')
         if cfg.get('network') not in NETWORKS: raise EngineError(f'{folder.name}: network must be service, warp or tor')
+        cfg.setdefault('max_results', 10); cfg.setdefault('skip_labels', []); cfg.setdefault('mark_labels', []); cfg.setdefault('enabled', True); cfg.setdefault('filtered', False); cfg.setdefault('session_cookies', False); cfg.setdefault('max_age_days', 0); cfg.setdefault('supports_params', []); cfg.setdefault('static', False)
+        if not isinstance(cfg['static'], bool): raise EngineError(f'{folder.name}: static must be true or false')
         u = str(cfg.get('search_url', ''))
-        if '{q}' not in u or urlsplit(u.replace('{q}', 'x')).scheme not in ('http', 'https'): raise EngineError(f'{folder.name}: search_url needs http(s) and {{q}}')
-        cfg.setdefault('max_results', 10); cfg.setdefault('skip_labels', []); cfg.setdefault('mark_labels', []); cfg.setdefault('enabled', True); cfg.setdefault('filtered', False); cfg.setdefault('session_cookies', False); cfg.setdefault('max_age_days', 0)
+        if (not cfg['static'] and '{q}' not in u) or urlsplit(u.replace('{q}', 'x')).scheme not in ('http', 'https'):
+            raise EngineError(f'{folder.name}: search_url needs http(s) and {{q}}')
+        if not isinstance(cfg['supports_params'], list) or not set(cfg['supports_params']) <= ALLOWED_PARAMS:
+            raise EngineError(f'{folder.name}: supports_params must be a subset of {sorted(ALLOWED_PARAMS)}')
         if not isinstance(cfg['max_age_days'], int) or not 0 <= cfg['max_age_days'] <= 3650: raise EngineError(f'{folder.name}: max_age_days 0..3650 (0 = no limit)')
         if not isinstance(cfg['session_cookies'], bool): raise EngineError(f'{folder.name}: session_cookies must be true or false')
         if not isinstance(cfg['filtered'], bool): raise EngineError(f'{folder.name}: filtered must be true or false')
@@ -51,18 +58,45 @@ class Engine:
         except Exception as e: raise EngineError(f'{folder.name}: parse.py: {e.__class__.__name__}: {e}')
         if not callable(getattr(mod, 'parse', None)): raise EngineError(f'{folder.name}: parse.py has no parse()')
         self.name, self.cfg, self.mod, self.kind = cfg['name'], cfg, mod, cfg['kind']
+        self._static_cache = None
 
     def usable(self, network):
         """network = the scout's mode: 'warp' or 'tor'. Services are reachable in both; tor engines only in tor mode."""
         n = self.cfg['network']
         return self.cfg['enabled'] and (n == 'service' or n == network or (n == 'warp' and network == 'tor'))
 
-    def search(self, fetch, query):
+    def _clean_params(self, params):
+        if not params: return {}
+        sup = set(self.cfg.get('supports_params') or ())
+        out = {}
+        for k, v in params.items():
+            if k not in sup or v in (None, ''): continue
+            if k == 'pageno':
+                if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 10: out[k] = str(v)
+            elif k == 'time_range':
+                if str(v) in TIME_RANGES: out[k] = str(v)
+            elif k == 'categories':
+                cats = re.sub(r'[^a-z0-9_ ,-]', '', str(v).lower()).strip()[:64]
+                if cats: out[k] = cats
+            elif k == 'language':
+                lang = re.sub(r'[^a-zA-Z0-9_-]', '', str(v)).strip()[:16]
+                if lang: out[k] = lang
+        return out
+
+    def search(self, fetch, query, params=None):
         extra = {}
         if callable(getattr(self.mod, 'prepare', None)): extra = dict(self.mod.prepare(fetch, self.cfg) or {})
-        url = self.cfg['search_url'].replace('{q}', quote_plus(query))
-        if extra: url += ('&' if '?' in url else '?') + urlencode(extra)
-        raw = self.mod.parse(fetch(url), self.cfg) or []
+        extra.update(self._clean_params(params))
+        if self.cfg.get('static'):
+            url = self.cfg['search_url']
+            if self._static_cache is None: self._static_cache = fetch(url)
+            page = self._static_cache
+            try: raw = self.mod.parse(page, self.cfg, query) or []
+            except TypeError: raw = self.mod.parse(page, self.cfg) or []
+        else:
+            url = self.cfg['search_url'].replace('{q}', quote_plus(query))
+            if extra: url += ('&' if '?' in url else '?') + urlencode(extra)
+            raw = self.mod.parse(fetch(url), self.cfg) or []
         out, seen = [], set()
         for r in raw:
             if not isinstance(r, dict): continue

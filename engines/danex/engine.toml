@@ -1,0 +1,8 @@
+name = "danex"
+description = "Danex (DarkNetEXplorer): fast, no-JS onion search engine returning direct v3 addresses and excerpts (1,198 hits for 'securedrop' in 0.92 s). Does not claim to filter results; our stop-list, Aman's blocklist.txt and the gate apply. Checked live 2026-12-19."
+kind = "onion"
+network = "tor"
+home_url = "http://danexio627wiswvlpt6ejyhpxl5gla5nt2tgvgm2apj2ofrgm44vbeyd.onion/"
+search_url = "http://danexio627wiswvlpt6ejyhpxl5gla5nt2tgvgm2apj2ofrgm44vbeyd.onion/search?q={q}"
+max_results = 15
+filtered = false

@@ -1,0 +1,8 @@
+name = "torgol"
+description = "Torgol: clean, no-JS v3 onion search engine (<article class='result-card'>). Verified live 2026-12-19 (3.8 s, no JS gate). Marked filtered = false conservatively; our stop-list, Aman's blocklist.txt and the gate apply."
+kind = "onion"
+network = "tor"
+home_url = "http://torgolnpeouim56dykfob6jh5r2ps2j73enc42s2um4ufob3ny4fcdyd.onion/"
+search_url = "http://torgolnpeouim56dykfob6jh5r2ps2j73enc42s2um4ufob3ny4fcdyd.onion/search?q={q}"
+max_results = 15
+filtered = false
