@@ -32,15 +32,16 @@ _s = importlib.util.spec_from_file_location('gate', HERE / 'gate.py'); G = impor
 class ResearchError(Exception): pass
 
 
-def stage_extras(stage):
-    """Copy the page cleaner and reranker into the scout's import folder after checking every file against deps.lock.
-    Returns a short status. A missing folder means no extras; a file that does not match its hash stops the run."""
+def stage_extras(stage, include_model=True):
+    """Copy the page cleaner, PDF reader and (optionally) small reranker into the scout's import folder after checking
+    every file against deps.lock. When bge-m3-int8 is mounted as a read-only disk image, include_model=False skips
+    copying the small minilm-l6 model."""
     if not DEPS.is_dir(): return f'off ({DEPS} not found)'
     want = {}
     for line in DEPS_LOCK.read_text().splitlines():
         if line.strip() and not line.startswith('#'):
             h, rel = line.split(None, 1); want[rel.strip()] = h
-    pick = [r for r in want if r.startswith('wheels/') or r.startswith(f'models/{DEPS_MODEL}/')]
+    pick = [r for r in want if r.startswith('wheels/') or (include_model and r.startswith(f'models/{DEPS_MODEL}/'))]
     for rel in pick:
         src = DEPS / rel
         if not src.is_file() or src.is_symlink(): raise ResearchError(f'extras: {rel} missing in {DEPS} (or use --extras off)')
@@ -97,8 +98,10 @@ def run(a):
     for f in SCOUT_FILES: shutil.copy2(HERE / f, stage / f)
     for d in sorted((HERE / 'engines').iterdir()):
         if (d / 'engine.toml').exists(): shutil.copytree(d, stage / 'engines' / d.name, ignore=shutil.ignore_patterns('__pycache__'))
-    extras = stage_extras(stage) if getattr(a, 'extras', 'on') == 'on' else 'off (--extras off)'
-    print(f'cachy-research: extras {extras}', file=sys.stderr)
+    reranker = getattr(a, 'reranker', 'bge-m3')
+    use_bge = getattr(a, 'extras', 'on') == 'on' and reranker == 'bge-m3'
+    extras = stage_extras(stage, include_model=not use_bge) if getattr(a, 'extras', 'on') == 'on' else 'off (--extras off)'
+    print(f'cachy-research: extras {extras}; reranker {reranker}', file=sys.stderr)
     spec = dict(question=a.question, profile=a.profile, driver=a.driver, network='tor' if a.net == 'tor' else 'warp',
                 health_check=not getattr(a, 'no_health_check', False),
                 append_only=(a.driver == 'agent'), inline_support=(a.driver == 'agent'))
@@ -106,8 +109,10 @@ def run(a):
     (stage / 'job.json').write_text(json.dumps(spec, indent=1))
     sess = f'scout-{a.name}'
     manifest = job / 'scout.toml'
-    manifest.write_text(f'name = "{sess}"\nbase = "{BASE}"\ndisks = ["{PI}"]\nmodel = true\ncpus = 2\nmemory = "2048M"\n'
-                        f'storage = "1G"\nnetwork = "{a.net}"\nservices = ["searxng"]\n')
+    disks = f'["{PI}", "bge-m3-int8"]' if use_bge else f'["{PI}"]'
+    env_block = '\n[env]\nDEEPSCOUT_MODEL_DIR = "/opt/bge-m3-int8/bge-m3"\n' if use_bge else ''
+    manifest.write_text(f'name = "{sess}"\nbase = "{BASE}"\ndisks = {disks}\nmodel = true\ncpus = 2\nmemory = "2048M"\n'
+                        f'storage = "1G"\nnetwork = "{a.net}"\nservices = ["searxng"]\n{env_block}')
     t0 = time.monotonic(); log = []
     def step(*x, **k):
         r = cachy(*x, **k); log.append(' '.join(x[:2])); return r
@@ -116,8 +121,8 @@ def run(a):
         step('import', sess, str(stage), '--to', '/workspace/import')
         step('start', sess, timeout=300)
         minutes = {'plain': 15, 'short': 25, 'deep': 45}[a.profile]
-        r = cachy('exec', '--timeout', str(minutes * 60 + 600), sess, '--',
-                  'python3 /workspace/import/scout/scout.py /workspace/import/scout/job.json /workspace/out', timeout=minutes * 60 + 900, check=False)
+        py_cmd = ('DEEPSCOUT_MODEL_DIR=/opt/bge-m3-int8/bge-m3 ' if use_bge else '') + 'python3 /workspace/import/scout/scout.py /workspace/import/scout/job.json /workspace/out'
+        r = cachy('exec', '--timeout', str(minutes * 60 + 600), sess, '--', py_cmd, timeout=minutes * 60 + 900, check=False)
         (job / 'scout.log').write_text(r.stdout[-200000:] + r.stderr[-20000:])
         present = cachy('exec', '--timeout', '60', sess, '--', 'ls /workspace/out', check=False).stdout.split()
         files = [f'out/{f}' for f in EXPORTS if f in present]
@@ -182,6 +187,7 @@ def main(argv=None):
     x.add_argument('--profile', default='short', choices=['plain', 'short', 'deep']); x.add_argument('--engines'); x.add_argument('--keep', action='store_true')
     x.add_argument('--driver', default='script', choices=['script', 'agent'], help='script: the program plans each step; agent: Qwen chooses each action')
     x.add_argument('--extras', default='on', choices=['on', 'off'], help='page cleaner + reranker (hash-checked, from DEEPSCOUT_DEPS)')
+    x.add_argument('--reranker', default='bge-m3', choices=['bge-m3', 'minilm-l6'], help='reranker model (bge-m3 via ro disk image, or minilm-l6 imported)')
     x.add_argument('--no-health-check', action='store_true', help='skip probing engines with a benign query at run start')
     x = sub.add_parser('approve'); x.add_argument('name')
     x = sub.add_parser('build'); x.add_argument('name')
