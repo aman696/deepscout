@@ -1,0 +1,24 @@
+{
+ "plain": {
+  "runs": 20,
+  "completed": 20,
+  "notes_mean": 6.6,
+  "sites_mean": 1.75,
+  "onion_notes": 0,
+  "with_any_note": 20,
+  "rejected_quotes": 3,
+  "gate_refused": 0,
+  "wall_s_median": 44.9
+ },
+ "short": {
+  "runs": 20,
+  "completed": 20,
+  "notes_mean": 9.6,
+  "sites_mean": 3.15,
+  "onion_notes": 72,
+  "with_any_note": 20,
+  "rejected_quotes": 17,
+  "gate_refused": 0,
+  "wall_s_median": 75.5
+ }
+}

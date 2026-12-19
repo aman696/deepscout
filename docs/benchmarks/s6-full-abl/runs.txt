@@ -1,0 +1,40 @@
+q01-plain: rc=0 notes=6 sites=2 kinds={'web': 6} 46.7 s
+q01-short: rc=0 notes=10 sites=4 kinds={'web': 5, 'onion': 5} 82.9 s
+q02-plain: rc=0 notes=10 sites=1 kinds={'web': 10} 42.5 s
+q02-short: rc=0 notes=2 sites=1 kinds={'web': 2} 54.6 s
+q03-plain: rc=0 notes=8 sites=2 kinds={'web': 8} 43.0 s
+q03-short: rc=0 notes=8 sites=4 kinds={'web': 6, 'onion': 2} 85.4 s
+q04-plain: rc=0 notes=9 sites=2 kinds={'web': 9} 45.5 s
+q04-short: rc=0 notes=15 sites=4 kinds={'web': 9, 'onion': 6} 66.8 s
+q05-plain: rc=0 notes=6 sites=2 kinds={'web': 6} 41.0 s
+q05-short: rc=0 notes=8 sites=2 kinds={'web': 8} 74.6 s
+q06-plain: rc=0 notes=9 sites=1 kinds={'web': 9} 40.5 s
+q06-short: rc=0 notes=11 sites=2 kinds={'web': 8, 'onion': 3} 64.1 s
+q07-plain: rc=0 notes=3 sites=1 kinds={'web': 3} 44.3 s
+q07-short: rc=0 notes=3 sites=1 kinds={'web': 3} 56.5 s
+q08-plain: rc=0 notes=8 sites=2 kinds={'web': 8} 47.1 s
+q08-short: rc=0 notes=7 sites=2 kinds={'web': 7} 57.9 s
+q09-plain: rc=0 notes=5 sites=2 kinds={'web': 5} 48.2 s
+q09-short: rc=0 notes=5 sites=3 kinds={'web': 3, 'onion': 2} 71.0 s
+q10-plain: rc=0 notes=7 sites=2 kinds={'web': 7} 43.8 s
+q10-short: rc=0 notes=5 sites=3 kinds={'web': 4, 'onion': 1} 99.2 s
+q11-plain: rc=0 notes=9 sites=2 kinds={'web': 9} 66.8 s
+q11-short: rc=0 notes=11 sites=4 kinds={'web': 7, 'onion': 4} 76.1 s
+q12-plain: rc=0 notes=6 sites=2 kinds={'web': 6} 137.8 s
+q12-short: rc=0 notes=15 sites=4 kinds={'web': 6, 'onion': 9} 121.3 s
+q13-plain: rc=0 notes=7 sites=2 kinds={'web': 7} 65.9 s
+q13-short: rc=0 notes=13 sites=4 kinds={'web': 7, 'onion': 6} 110.5 s
+q14-plain: rc=0 notes=6 sites=2 kinds={'web': 6} 47.2 s
+q14-short: rc=0 notes=11 sites=4 kinds={'web': 7, 'onion': 4} 133.5 s
+q15-plain: rc=0 notes=8 sites=2 kinds={'web': 8} 39.6 s
+q15-short: rc=0 notes=13 sites=4 kinds={'web': 7, 'onion': 6} 74.9 s
+q16-plain: rc=0 notes=2 sites=1 kinds={'web': 2} 36.3 s
+q16-short: rc=0 notes=13 sites=4 kinds={'web': 6, 'onion': 7} 78.6 s
+q17-plain: rc=0 notes=4 sites=2 kinds={'web': 4} 48.2 s
+q17-short: rc=0 notes=12 sites=4 kinds={'web': 6, 'onion': 6} 84.1 s
+q18-plain: rc=0 notes=7 sites=2 kinds={'web': 7} 39.4 s
+q18-short: rc=0 notes=14 sites=4 kinds={'web': 8, 'onion': 6} 64.9 s
+q19-plain: rc=0 notes=7 sites=2 kinds={'web': 7} 54.3 s
+q19-short: rc=0 notes=11 sites=3 kinds={'web': 8, 'onion': 3} 71.8 s
+q20-plain: rc=0 notes=5 sites=1 kinds={'web': 5} 42.7 s
+q20-short: rc=0 notes=5 sites=2 kinds={'web': 3, 'onion': 2} 97.6 s
