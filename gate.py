@@ -5,7 +5,7 @@ runs, no binary/program signatures, no private keys or common API-token shapes);
 verified; report citations must name existing notes. Bad records are removed and listed, not silently fixed.
 Writes gate.json (machine) and gate.md (for Aman's review) next to the export; the clean dossier goes to clean/.
 """
-import hashlib, json, re, shutil, sys
+import hashlib, json, re, shutil, sys, tomllib
 from collections import Counter
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -24,6 +24,66 @@ NOTE_KEYS = {'id': int, 'claim': str, 'quote': str, 'url': str, 'title': str, 'p
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scout import blocked          # noqa: E402  (host copies of scout.py and blocklist.txt, not the VM's)
 CAPS = {'claim': 2000, 'quote': 4000, 'url': 2000, 'title': 300}
+_SRC = Path(__file__).resolve().parent / 'sources.toml'
+SOURCES = tomllib.loads(_SRC.read_text()) if _SRC.exists() else {}
+WORD = re.compile(r'[a-z0-9]{4,}')
+STOPW = {'that', 'this', 'with', 'from', 'they', 'their', 'have', 'been', 'which', 'what', 'when', 'were', 'will', 'also',
+         'into', 'than', 'such', 'some', 'more', 'most', 'other', 'these', 'those', 'about', 'there', 'where', 'while', 'does',
+         'used', 'using', 'uses', 'page', 'site', 'states', 'says', 'said', 'according', 'only', 'very', 'many', 'each'}
+
+
+def source_tag(url, label=''):
+    """official / outlet / ngo / project / blog/forum / onion / onion, verified / unknown (lists in sources.toml)."""
+    h = (urlsplit(url).hostname or '').lower()
+    if h.endswith('.onion'): return 'onion, verified' if label == 'verified' else 'onion'
+    def match(lst): return any(h == d or h.endswith('.' + d) for d in lst)
+    for key in ('blog_forum', 'project', 'outlet', 'ngo'):
+        if match(SOURCES.get(key, [])): return key.replace('_', '/')
+    if any(h == t or h.endswith('.' + t) for t in SOURCES.get('official_tlds', [])): return 'official'
+    return 'unknown'
+
+
+def terms(t): return {w for w in WORD.findall(str(t).lower()) if w not in STOPW}
+
+
+def cross_check(notes):
+    """For each note: the OTHER sites that have a note saying much the same (shared key words). Same-site notes don't count."""
+    def names(t): return {w.lower() for w in re.findall(r"(?<![\w-])[A-Z][A-Za-z0-9&'-]{2,}|\d[\d,.]*", str(t)) if len(w) > 1}
+    tt = [(n, urlsplit(n['url']).hostname, terms(n['claim']), names(n['claim']), f"{n['claim']} {n['quote']}".lower()) for n in notes]
+    out = {}
+    for n, h, a, na, ta in tt:
+        others = set()
+        for m, h2, b, nb, tb in tt:
+            if h2 == h or len(a) < 3 or len(b) < 3: continue
+            inter = len(a & b)
+            # same key words AND the same names/numbers: "Guardian runs X" does not confirm "ProPublica runs X"
+            if inter >= 3 and inter / min(len(a), len(b)) >= 0.6 and all(x in tb for x in na) and all(x in ta for x in nb): others.add(h2)
+        out[n['id']] = sorted(others)
+    return out
+
+
+NAME = re.compile(r"(?<![\w-])([A-Z][A-Za-z0-9&'.-]{2,}|\d[\d,.]*\d|\d)")
+
+
+def report_check(report, notes, question=''):
+    """Sentences of the report that state facts without a citation, or that name things (names, numbers) found in none
+    of the notes they cite. A cheap host-side check: it flags sentences for Aman to look at, it does not change them."""
+    by_id = {f'n{n["id"]}': n for n in notes}
+    q = str(question).lower(); issues = []
+    for raw in re.split(r'(?<=[.!?])\s+|\n+', report):
+        sent = raw.strip()
+        if not sent or sent.startswith('#') or len(sent) < 25: continue
+        cites = re.findall(r'\[(n\d+)\]', sent)
+        plain = re.sub(r'\[(n\d+|removed|unverified)\]', ' ', sent)
+        plain = re.sub(r'[*_`>#|]', ' ', plain).strip(' -•')
+        found = [m.group(1).rstrip('.,') for m in NAME.finditer(plain) if m.start() > 0]     # the sentence's first word is often just capitalised
+        if not cites:
+            if found: issues.append(dict(why='no citation', sentence=sent[:400]))
+            continue
+        known = ' '.join(f"{by_id[c]['claim']} {by_id[c]['quote']} {by_id[c]['title']} {by_id[c]['url']}" for c in cites if c in by_id).lower()
+        missing = sorted({w for w in found if w.lower() not in known and w.lower() not in q})
+        if missing: issues.append(dict(why='not in the cited notes', sentence=sent[:400], terms=missing[:10]))
+    return issues
 
 
 def text_problem(s):
@@ -86,10 +146,15 @@ def gate(raw, out=None):
         try: run = json.loads((raw / 'run.json').read_text())
         except ValueError: res['refused'].append(dict(file='run.json', why='not JSON'))
     sites = Counter(urlsplit(n['url']).hostname for n in notes)
+    tags = {urlsplit(n['url']).hostname: source_tag(n['url'], n['label']) for n in notes}
+    confirmed = cross_check(notes)
+    checks = report_check(report, notes, run.get('question', '')) if report else []
     res.update(notes=len(notes), refused_notes=sum(1 for r in res['refused'] if r['file'] == 'dossier.jsonl'),
                kinds=dict(Counter(n['kind'] for n in notes)), labels=dict(Counter(n['label'] or 'none' for n in notes)),
-               sites=dict(sites.most_common()), run={k: run.get(k) for k in ('status', 'profile', 'network', 'rounds', 'used_queries',
-               'pages', 'notes', 'rejected_quotes', 'unsupported_notes', 'mbytes', 'model_calls', 'tokens', 'seconds', 'engines', 'engine_errors', 'blocked_hosts')})
+               sites=dict(sites.most_common()), source_tags=tags, confirmed_by={f'n{k}': v for k, v in confirmed.items()},
+               multi_source_notes=sum(1 for v in confirmed.values() if v), report_check=checks,
+               run={k: run.get(k) for k in ('status', 'profile', 'network', 'rounds', 'used_queries',
+               'pages', 'notes', 'rejected_quotes', 'unsupported_notes', 'mbytes', 'model_calls', 'tokens', 'seconds', 'engines', 'engine_errors', 'blocked_hosts', 'timing', 'extras', 'pages_cleaned')})
     if out.exists(): shutil.rmtree(out)
     out.mkdir(parents=True)
     with open(out / 'dossier.jsonl', 'w') as f:
@@ -130,11 +195,18 @@ def render(res, notes, report):
     L.append(f'- Notes kept: {res["notes"]} (kinds {res["kinds"]}, labels {res["labels"]}); refused by the gate: {res["refused_notes"]}; '
              f'quotes the scout rejected as not verbatim: {r.get("rejected_quotes")}; '
              f'notes dropped because the quote did not support the claim: {r.get("unsupported_notes")}')
+    if r.get('timing'): L.append(f'- Time: Qwen {r["timing"].get("model_s")} s, waiting for the network {r["timing"].get("net_wait_s")} s, other {r["timing"].get("other_s")} s; extras {r.get("extras")}; pages cleaned {r.get("pages_cleaned")}')
+    if res['notes']: L.append(f'- Facts confirmed by 2+ sites: {res["multi_source_notes"]} of {res["notes"]} notes (the rest are single-source)')
+    if res['report_check']: L.append(f'- Report check: {len(res["report_check"])} sentence(s) to look at (see below)')
     if r.get('engine_errors') or r.get('blocked_hosts'): L.append(f'- Engine errors: {r.get("engine_errors")}; blocked sites: {r.get("blocked_hosts")}')
     if res['unexpected']: L.append(f'- Unexpected files (refused): {res["unexpected"]}')
-    L += ['', '## Sources', ''] + [f'- {code(h)}: {c} note(s)' for h, c in res['sites'].items()]
+    L += ['', '## Sources', ''] + [f'- {code(h)} [{res["source_tags"].get(h, "unknown")}]: {c} note(s)' for h, c in res['sites'].items()]
     if res['refused']: L += ['', '## Refused', ''] + [f'- {x["file"]}{":" + str(x["line"]) if "line" in x else ""}: {x["why"]}' for x in res['refused'][:100]]
-    L += ['', '## Notes', ''] + [f'- **n{n["id"]}** ({n["kind"]}{", " + n["label"] if n["label"] else ""}) {safe(n["claim"])}\n  > {safe(n["quote"][:400])}\n  — {code(n["url"])}' for n in notes]
+    cb = res['confirmed_by']
+    def conf(n): return f' ✓ also {len(cb[f"n{n["id"]}"])} other site(s)' if cb.get(f'n{n["id"]}') else ' (single source)'
+    L += ['', '## Notes', ''] + [f'- **n{n["id"]}** ({n["kind"]}{", " + n["label"] if n["label"] else ""}; {res["source_tags"].get(urlsplit(n["url"]).hostname, "unknown")}{conf(n)}) {safe(n["claim"])}\n  > {safe(n["quote"][:400])}\n  — {code(n["url"])}' for n in notes]
+    if res['report_check']:
+        L += ['', '## Report check (sentences to look at)', ''] + [f'- {x["why"]}{": " + ", ".join(safe(t) for t in x.get("terms", [])) if x.get("terms") else ""} — {safe(x["sentence"])}' for x in res['report_check'][:50]]
     L += ['', '## Scout report (citations checked)', '', safe_report(report)]
     return '\n'.join(L) + '\n'
 

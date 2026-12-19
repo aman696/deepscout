@@ -1,0 +1,24 @@
+# Source-quality tags shown in gate.md (host side). Edit freely; a site matches if its hostname equals an entry or
+# ends with "." + entry. Order of checks: blog_forum, project, outlet, ngo, official (by top-level domain), else unknown.
+# Onion sites: "onion, verified" when the engine labelled them verified (VormWeb), otherwise "onion".
+
+official_tlds = ["gov", "mil", "int", "edu", "gov.in", "nic.in", "gov.uk", "europa.eu", "ac.uk"]
+
+outlet = ["bbc.com", "bbc.co.uk", "nytimes.com", "theguardian.com", "propublica.org", "washingtonpost.com", "reuters.com",
+          "apnews.com", "dw.com", "theintercept.com", "wired.com", "arstechnica.com", "npr.org", "aljazeera.com", "ft.com",
+          "economist.com", "bloomberg.com", "cnn.com", "forbes.com", "techcrunch.com", "theverge.com", "vice.com",
+          "thehindu.com", "indianexpress.com", "hindustantimes.com", "scroll.in", "thewire.in", "nbcnews.com", "rferl.org",
+          "voanews.com", "france24.com", "lemonde.fr", "spiegel.de", "zeit.de", "aftonbladet.se", "nrk.no", "dr.dk",
+          "bellingcat.com", "occrp.org", "icij.org", "cpj.org", "rsf.org", "niemanlab.org", "cjr.org", "poynter.org"]
+
+ngo = ["amnesty.org", "hrw.org", "accessnow.org", "article19.org", "freedomhouse.org", "citizenlab.ca", "privacyinternational.org",
+       "frontlinedefenders.org", "globalvoices.org", "edri.org", "whistleblowersblog.org", "whistleblower.org",
+       "transparency.org", "internetfreedom.in", "sflc.in"]
+
+project = ["torproject.org", "securedrop.org", "freedom.press", "eff.org", "ooni.org", "signal.org", "tails.net",
+           "tails.boum.org", "whonix.org", "proton.me", "protonmail.com", "riseup.net", "archive.org", "mozilla.org",
+           "wikipedia.org", "github.com", "matrix.org", "briarproject.org", "mvt.re", "ssd.eff.org", "guardianproject.info"]
+
+blog_forum = ["medium.com", "substack.com", "wordpress.com", "blogspot.com", "reddit.com", "quora.com", "stackexchange.com",
+              "stackoverflow.com", "news.ycombinator.com", "tumblr.com", "dev.to", "hashnode.dev", "linkedin.com", "facebook.com",
+              "x.com", "twitter.com", "youtube.com"]

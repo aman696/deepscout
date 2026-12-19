@@ -3,18 +3,20 @@
 Each engine is a folder search/engines/<name>/ with:
   engine.toml   name, description, kind ("web" | "onion"), network ("service" | "warp" | "tor"), search_url with {q},
                 optional home_url, max_results, skip_labels, mark_labels, enabled, filtered (does the engine itself filter abuse content),
-                session_cookies (keep this engine's own cookies for one run, e.g. session-bound result links)
+                session_cookies (keep this engine's own cookies for one run, e.g. session-bound result links),
+                max_age_days (drop results the engine last saw alive longer ago than this; 0 = no limit)
   parse.py      def parse(page_text, cfg) -> list of {title, url, snippet[, label]}
                 optional def prepare(fetch, cfg) -> dict of extra query parameters (e.g. Ahmia's one-time form token)
 
 Adding a new engine = adding a folder; nothing else changes. The scout calls Engine.search(fetch, query); results are
 validated here (http/https URLs only, length caps, known labels) whatever the plug-in returns.
 """
-import importlib.util, re, tomllib
+import importlib.util, time, re, tomllib
 from pathlib import Path
 from urllib.parse import quote_plus, urlencode, urlsplit
 
-KEYS = {'name', 'description', 'kind', 'network', 'search_url', 'home_url', 'max_results', 'skip_labels', 'mark_labels', 'enabled', 'filtered', 'session_cookies'}
+NOW = None       # tests pin the clock here (epoch seconds)
+KEYS = {'name', 'description', 'kind', 'network', 'search_url', 'home_url', 'max_results', 'skip_labels', 'mark_labels', 'enabled', 'filtered', 'session_cookies', 'max_age_days'}
 KINDS = {'web', 'onion'}
 NETWORKS = {'service', 'warp', 'tor'}
 LABELS = {'', 'verified', 'warning', 'unverified', 'risky'}
@@ -36,7 +38,8 @@ class Engine:
         if cfg.get('network') not in NETWORKS: raise EngineError(f'{folder.name}: network must be service, warp or tor')
         u = str(cfg.get('search_url', ''))
         if '{q}' not in u or urlsplit(u.replace('{q}', 'x')).scheme not in ('http', 'https'): raise EngineError(f'{folder.name}: search_url needs http(s) and {{q}}')
-        cfg.setdefault('max_results', 10); cfg.setdefault('skip_labels', []); cfg.setdefault('mark_labels', []); cfg.setdefault('enabled', True); cfg.setdefault('filtered', False); cfg.setdefault('session_cookies', False)
+        cfg.setdefault('max_results', 10); cfg.setdefault('skip_labels', []); cfg.setdefault('mark_labels', []); cfg.setdefault('enabled', True); cfg.setdefault('filtered', False); cfg.setdefault('session_cookies', False); cfg.setdefault('max_age_days', 0)
+        if not isinstance(cfg['max_age_days'], int) or not 0 <= cfg['max_age_days'] <= 3650: raise EngineError(f'{folder.name}: max_age_days 0..3650 (0 = no limit)')
         if not isinstance(cfg['session_cookies'], bool): raise EngineError(f'{folder.name}: session_cookies must be true or false')
         if not isinstance(cfg['filtered'], bool): raise EngineError(f'{folder.name}: filtered must be true or false')
         for k in ('skip_labels', 'mark_labels'):
@@ -66,6 +69,8 @@ class Engine:
             u = str(r.get('url', '')).strip()
             sp = urlsplit(u)
             if sp.scheme not in ('http', 'https') or not sp.hostname or len(u) > 2000 or u in seen: continue
+            age = r.get('seen')                         # optional: when the engine last saw the site alive (epoch seconds)
+            if self.cfg['max_age_days'] and isinstance(age, (int, float)) and (NOW or time.time()) - age > self.cfg['max_age_days'] * 86400: continue
             label = str(r.get('label', '') or '')
             if label not in LABELS: label = 'unverified'
             if label in self.cfg['skip_labels']: continue

@@ -1,0 +1,141 @@
+{
+ "_about": "DRAFT answer keys written by Claude on 2026-12-19 for Aman to review. Each question lists facts a good run should find. A fact counts as found when any of its keywords appears in a kept note's claim or quote (case-insensitive; short or all-capital keywords must match a whole word, others may match the start of a word, e.g. 'censor' matches 'censorship'). This measures coverage of known facts, not every fact a run finds.",
+ "q01": [
+  {"fact": "Freedom of the Press Foundation maintains SecureDrop and its directory", "any": ["Freedom of the Press Foundation", "freedom.press", "FPF"]},
+  {"fact": "A named major outlet runs SecureDrop", "any": ["Guardian", "New York Times", "ProPublica", "Washington Post", "Associated Press", "CNN", "Bloomberg", "Intercept", "Aftonbladet", "Forbes"]},
+  {"fact": "The SecureDrop directory lists instances", "any": ["directory"]},
+  {"fact": "Check the onion address on the outlet's own HTTPS site / landing page, or use onion names", "any": ["landing page", "own website", "official website", "their website", "securedrop.tor.onion", "onion name", "HTTPS"]}
+ ],
+ "q02": [
+  {"fact": "BBC has an onion site", "any": ["BBC"]},
+  {"fact": "The New York Times has an onion site", "any": ["New York Times", "nytimes"]},
+  {"fact": "Deutsche Welle has an onion site", "any": ["Deutsche Welle", "DW"]},
+  {"fact": "ProPublica has an onion site", "any": ["ProPublica"]},
+  {"fact": "US-funded broadcasters (RFE/RL, VOA) have onion sites", "any": ["Radio Free Europe", "RFE/RL", "Radio Farda", "Voice of America", "VOA", "Current Time"]},
+  {"fact": "Onion sites are opened with Tor Browser", "any": ["Tor Browser"]}
+ ],
+ "q03": [
+  {"fact": "Amnesty International runs an onion site", "any": ["Amnesty"]},
+  {"fact": "Used to reach readers where the site is censored or blocked", "any": ["censor", "blocked", "block"]},
+  {"fact": "Used for safe or anonymous reporting / submissions", "any": ["anonymous", "anonymously", "submit", "SecureDrop", "whistleblow", "securely"]}
+ ],
+ "q04": [
+  {"fact": "Bridges are Tor relays that are not publicly listed", "any": ["unlisted", "not listed", "not publicly listed", "not in the public", "secret"]},
+  {"fact": "obfs4 makes Tor traffic look random", "any": ["random", "obfuscat", "scrambl", "look like"]},
+  {"fact": "Snowflake uses volunteer proxies over WebRTC", "any": ["WebRTC", "volunteer"]},
+  {"fact": "meek uses domain fronting", "any": ["meek", "domain fronting"]},
+  {"fact": "How to get bridges (bridges.torproject.org, Telegram, email, built into Tor Browser)", "any": ["bridges.torproject.org", "BridgeDB", "Telegram", "email", "built-in", "Connection Assist"]}
+ ],
+ "q05": [
+  {"fact": "Check document metadata", "any": ["metadata"]},
+  {"fact": "Ask the people or organisations named for comment / contact the source", "any": ["comment", "contact", "reach out"]},
+  {"fact": "Look at fonts, formatting, language and dates for inconsistencies", "any": ["font", "formatting", "typeface", "anachron", "inconsisten", "language"]},
+  {"fact": "Corroborate with independent sources", "any": ["corroborat", "independent"]},
+  {"fact": "Watch for tracking marks (printer dots, watermarks) that can expose the source", "any": ["tracking dots", "printer", "watermark", "yellow dots"]}
+ ],
+ "q06": [
+  {"fact": "Use Signal", "any": ["Signal"]},
+  {"fact": "Use SecureDrop", "any": ["SecureDrop"]},
+  {"fact": "Avoid work devices, accounts and networks", "any": ["work computer", "work device", "work phone", "work network", "work email", "employer"]},
+  {"fact": "Use Tor / Tor Browser", "any": ["Tor"]},
+  {"fact": "Think about metadata and personal accounts", "any": ["metadata", "personal"]}
+ ],
+ "q07": [
+  {"fact": "Proton Mail has an onion address", "any": ["Proton"]},
+  {"fact": "Riseup has an onion address", "any": ["Riseup"]},
+  {"fact": "Email metadata (sender, recipient, subject) is not hidden", "any": ["metadata", "subject line", "header"]},
+  {"fact": "End-to-end encryption needs both sides on the provider or PGP", "any": ["PGP", "OpenPGP", "same provider", "end-to-end", "end to end"]}
+ ],
+ "q08": [
+  {"fact": "Misconfiguration can leak the server's real location", "any": ["misconfigur", "server-status", "leak", "real IP"]},
+  {"fact": "Denial-of-service attacks; proof-of-work defence", "any": ["denial", "DoS", "DDoS", "proof-of-work", "proof of work", "PoW"]},
+  {"fact": "Guard discovery attacks; vanguards", "any": ["vanguard", "guard discovery"]},
+  {"fact": "Traffic correlation", "any": ["correlation", "traffic analysis", "traffic confirmation"]},
+  {"fact": "Phishing / look-alike addresses", "any": ["phishing", "impersonat", "look-alike", "lookalike", "clone"]},
+  {"fact": "v3 onion services replaced v2", "any": ["v3", "version 3", "v2"]}
+ ],
+ "q09": [
+  {"fact": "EU Directive 2019/1937", "any": ["2019/1937", "Directive (EU) 2019", "2019"]},
+  {"fact": "EU: internal reporting channels for organisations with 50+ workers", "any": ["50 employees", "50 workers", "internal channel", "internal reporting"]},
+  {"fact": "EU directive covers private and public sectors", "any": ["private sector", "private and public", "public and private"]},
+  {"fact": "US WPA (1989) covers federal employees", "any": ["federal employee", "1989", "federal worker"]},
+  {"fact": "US: Office of Special Counsel / Merit Systems Protection Board", "any": ["Special Counsel", "MSPB", "Merit Systems"]}
+ ],
+ "q10": [
+  {"fact": "Ahmia indexes onion services", "any": ["Ahmia"]},
+  {"fact": "Ahmia filters abuse content with a blacklist", "any": ["blacklist", "block list", "blocklist", "child abuse", "CSAM", "filter"]},
+  {"fact": "Another onion search engine named", "any": ["Torch", "Haystak", "Tor66", "OnionLand", "Excavator", "Not Evil", "DarkSearch", "Candle", "VormWeb"]}
+ ],
+ "q11": [
+  {"fact": "Created by Open Whisper Systems (Moxie Marlinspike, Trevor Perrin), from TextSecure", "any": ["Open Whisper", "Marlinspike", "Perrin", "TextSecure"]},
+  {"fact": "Double Ratchet algorithm", "any": ["Double Ratchet", "ratchet"]},
+  {"fact": "X3DH / PQXDH key agreement", "any": ["X3DH", "Triple Diffie", "PQXDH"]},
+  {"fact": "WhatsApp adopted it", "any": ["WhatsApp"]},
+  {"fact": "Other messengers (Messenger, Google Messages, Skype) adopted it", "any": ["Messenger", "Google Messages", "Skype", "Allo", "RCS"]}
+ ],
+ "q12": [
+  {"fact": "Amnesty's Mobile Verification Toolkit (MVT)", "any": ["MVT", "Mobile Verification Toolkit"]},
+  {"fact": "Citizen Lab forensics", "any": ["Citizen Lab"]},
+  {"fact": "iVerify", "any": ["iVerify"]},
+  {"fact": "Access Now Digital Security Helpline", "any": ["Access Now", "Helpline"]},
+  {"fact": "Apple Lockdown Mode", "any": ["Lockdown Mode"]},
+  {"fact": "Stalkerware resources (Coalition Against Stalkerware, TinyCheck)", "any": ["Coalition Against Stalkerware", "stopstalkerware", "TinyCheck"]}
+ ],
+ "q13": [
+  {"fact": "Volunteers run the OONI Probe app", "any": ["OONI Probe", "probe"]},
+  {"fact": "Measurements are published as open data (OONI Explorer)", "any": ["Explorer", "open data", "publicly", "public"]},
+  {"fact": "Tests websites, messaging apps and circumvention tools", "any": ["Web Connectivity", "website", "WhatsApp", "Telegram", "Signal", "Tor", "VPN"]},
+  {"fact": "Finds blocking", "any": ["blocked", "blocking", "block"]}
+ ],
+ "q14": [
+  {"fact": "Internet Archive / Wayback Machine", "any": ["Wayback", "Internet Archive"]},
+  {"fact": "archive.today", "any": ["archive.today", "archive.ph", "archive.is"]},
+  {"fact": "National libraries archive the web", "any": ["Library of Congress", "national librar", "British Library", "legal deposit"]},
+  {"fact": "Uncensored Library (RSF, Minecraft)", "any": ["Uncensored Library", "Minecraft"]},
+  {"fact": "Web archiving tools/standards (Archive-It, Webrecorder, WARC, IPFS)", "any": ["Archive-It", "Webrecorder", "WARC", "IPFS"]}
+ ],
+ "q15": [
+  {"fact": "Metadata minimisation: collect and keep only what is needed", "any": ["only the", "minim", "necessary", "as little"]},
+  {"fact": "Signal's sealed sender", "any": ["sealed sender"]},
+  {"fact": "Signal keeps only account creation and last connection dates", "any": ["last connect", "account creation", "date of"]},
+  {"fact": "Private contact discovery (secure enclaves)", "any": ["contact discovery", "SGX", "enclave"]},
+  {"fact": "Messengers without phone numbers (Session, Briar, Threema, usernames)", "any": ["Session", "Briar", "Threema", "phone number", "username"]}
+ ],
+ "q16": [
+  {"fact": "Tails is an amnesic live system from a USB stick", "any": ["amnesic", "USB", "live", "no trace", "leaves no"]},
+  {"fact": "Whonix uses a Gateway and a Workstation VM", "any": ["Gateway", "Workstation"]},
+  {"fact": "Whonix isolation hides the IP even if the workstation is compromised", "any": ["isolat", "compromise", "malware", "IP address"]},
+  {"fact": "Whonix runs in virtual machines (VirtualBox, KVM, Qubes)", "any": ["VirtualBox", "KVM", "Qubes", "virtual machine"]},
+  {"fact": "Both are based on Debian", "any": ["Debian"]}
+ ],
+ "q17": [
+  {"fact": "Full-disk / volume encryption", "any": ["full-disk", "full disk", "VeraCrypt", "BitLocker", "FileVault", "LUKS", "encrypt"]},
+  {"fact": "Secure deletion is unreliable on SSDs/flash", "any": ["SSD", "TRIM", "wear leveling", "wear-leveling", "flash"]},
+  {"fact": "Physical destruction", "any": ["destroy", "shred", "physical"]},
+  {"fact": "Encrypted backups", "any": ["backup"]},
+  {"fact": "Named guides (EFF SSD, Security in a Box, Front Line Defenders)", "any": ["Surveillance Self-Defense", "Security in a Box", "Front Line Defenders", "Frontline Defenders"]},
+  {"fact": "Remove metadata from files", "any": ["metadata", "MAT2", "ExifTool"]}
+ ],
+ "q18": [
+  {"fact": "Named large relay operators", "any": ["Emerald Onion", "Calyx", "Nos Oignons", "Quintex", "Torservers", "Zwiebelfreunde", "F3 Netze", "Artikel10", "Applied Privacy", "for-privacy"]},
+  {"fact": "Diversity across operators, networks (AS) and countries", "any": ["autonomous system", "jurisdiction", "country", "countries", "single operator", "diversity", "diverse"]},
+  {"fact": "Malicious relays (e.g. KAX17, sslstrip exits)", "any": ["KAX17", "malicious", "sslstrip"]},
+  {"fact": "Relay families (MyFamily)", "any": ["family", "MyFamily"]}
+ ],
+ "q19": [
+  {"fact": "Reverse image search tools (TinEye, Google Lens, Yandex, Bing)", "any": ["TinEye", "Yandex", "Google Lens", "Google Images", "Bing"]},
+  {"fact": "Finds earlier copies: old or miscaptioned photos", "any": ["earlier", "older", "recycled", "previously", "first appeared", "miscaption", "out of context"]},
+  {"fact": "Geolocation with landmarks and satellite / street imagery", "any": ["satellite", "Google Earth", "landmark", "Street View"]},
+  {"fact": "Shadows and sun position (chronolocation)", "any": ["shadow", "sun", "chronolocat", "SunCalc"]},
+  {"fact": "Bellingcat methods", "any": ["Bellingcat"]},
+  {"fact": "EXIF metadata", "any": ["EXIF", "metadata"]}
+ ],
+ "q20": [
+  {"fact": "India has no specific shield law for journalists' sources", "any": ["shield law", "no specific law", "no statutory", "no law"]},
+  {"fact": "Press Council of India norms", "any": ["Press Council"]},
+  {"fact": "Supreme Court on source protection in the Pegasus case (2021)", "any": ["Pegasus", "Manohar Lal Sharma"]},
+  {"fact": "Article 19(1)(a) free speech", "any": ["19(1)(a)", "Article 19"]},
+  {"fact": "Law Commission recommendation (93rd report)", "any": ["Law Commission", "93rd"]},
+  {"fact": "Courts can compel disclosure (Evidence Act / Bharatiya Sakshya Adhiniyam)", "any": ["Evidence Act", "Sakshya", "compel"]}
+ ]
+}

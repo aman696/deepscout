@@ -19,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import engines as E          # noqa: E402
 import minidom               # noqa: E402
+import extras as X           # noqa: E402
 
 MODEL = 'qwen4-35b-a3b-ud-iq3_xxs'
 RELAY = os.environ.get('SCOUT_RELAY', 'http://127.0.0.1:8095/v1/chat/completions')
@@ -33,6 +34,7 @@ CA_FILES = ('/etc/ssl/certs/ca-certificates.crt', '/etc/ca-certificates/extracte
 FALLBACKS = 3               # extra results tried per kind and round when pages fail
 MIN_TEXT = 200              # a page with less readable text than this counts as a failed fetch
 PAGE_CHARS = 12000           # page text shown to Qwen per summary call
+PREFETCH = 3                 # pages downloaded ahead (in parallel) while Qwen reads the current one
 PAGE_CAP = 2 * 2**20         # bytes downloaded per page
 # Fixed, not configurable: pages or queries matching child-abuse indicators are dropped unread and the site blocked.
 ABUSE = re.compile(r'\b(child\s*porn\w*|c\.?p\.?\s*links?|pthc|jail\s*bait|preteen\s*(sex|nude|porn)|under\s*age\s*(sex|nude|porn)|'
@@ -95,7 +97,7 @@ def norm(s):
 class Scout:
     PROFILES = PROFILES
 
-    def __init__(self, job, out, chat=None, fetcher=None, engines=None, clock=time.monotonic):
+    def __init__(self, job, out, chat=None, fetcher=None, engines=None, clock=time.monotonic, extras=None):
         self.job, self.out, self.clock = job, Path(out), clock
         self.out.mkdir(parents=True, exist_ok=True)
         p = dict(self.PROFILES[job.get('profile', 'short')]); p.update(job.get('budget', {}))
@@ -111,7 +113,11 @@ class Scout:
         # No cookies, except for engines that opt in (session_cookies = true) and only on their own host, for this run only.
         hosts = sorted({urlsplit(e.cfg['search_url'].replace('{q}', 'x')).hostname for e in self.engines.values() if e.cfg.get('session_cookies')})
         self.cookies = http.cookiejar.CookieJar(http.cookiejar.DefaultCookiePolicy(allowed_domains=hosts or ['cookies.invalid']))
-        self.lock = threading.Lock()                 # engines are searched in parallel threads
+        self.lock = threading.Lock()                 # engines are searched, and pages fetched ahead, in parallel threads
+        self.pool = ThreadPoolExecutor(max_workers=PREFETCH, thread_name_prefix='page'); self.inflight = {}
+        self.timing = {'model_s': 0.0, 'net_wait_s': 0.0}   # where the run's time goes: Qwen vs waiting for Tor/WARP
+        self.extras = extras if extras is not None else X.Extras(HERE / 'deps')
+        self.cleaned = 0
         self.t0 = clock(); self.bytes = 0; self.tokens = {'prompt': 0, 'completion': 0}; self.calls = 0
         self.used = {'web': 0, 'onion': 0}; self.pages = {}; self.notes = []; self.searches = []
         self.blocked_hosts = set(); self.events = []; self.rejected_quotes = 0; self.unsupported = 0; self.blocked_counts = {}
@@ -144,6 +150,12 @@ class Scout:
             return data.decode(cs, 'replace'), ctype, len(data), r.geturl()
 
     def fetch(self, url):
+        text, final = self._get(url)
+        with self.lock: self.last_final = final
+        return text
+
+    def _get(self, url):
+        """Thread-safe fetch: returns (text, final URL after redirects)."""
         sp = urlsplit(url)
         if sp.scheme not in ('http', 'https') or not sp.hostname: raise ValueError('only http(s) URLs')
         if sp.hostname in self.blocked_hosts: raise ValueError('site blocked')
@@ -152,10 +164,35 @@ class Scout:
         timeout = 90 if (self.network == 'tor') else 30
         got = self.fetch_raw(url, timeout)
         text, ctype, n = got[:3]
-        with self.lock:
-            self.last_final = got[3] if len(got) > 3 and got[3] else url     # after redirects (e.g. an engine's click-through link)
-            self.bytes += n
-        return text
+        with self.lock: self.bytes += n
+        return text, (got[3] if len(got) > 3 and got[3] else url)       # final URL after redirects (e.g. an engine's click-through link)
+
+    def prefetch(self, urls):
+        """Start downloading pages in the background (at most PREFETCH at a time) so they are ready when read."""
+        for u in urls:
+            if u not in self.inflight and u not in self.pages and urlsplit(u).hostname not in self.blocked_hosts:
+                self.inflight[u] = self.pool.submit(self._get, u)
+
+    def _get_waiting(self, url):
+        t = self.clock()
+        try:
+            fut = self.inflight.pop(url, None)
+            return fut.result() if fut else self._get(url)
+        finally: self.timing['net_wait_s'] += self.clock() - t
+
+    def order(self, question, cands):
+        """Rank candidates: the reranker model when imported (cross-encoder, question vs title + snippet), else word overlap.
+        Verified labels move up and 'warning' labels down either way."""
+        base = rank(question, cands)
+        rr = self.extras.rr if self.extras else None
+        if not rr or len(base) < 2: return base
+        top, rest = base[:60], base[60:]
+        t = self.clock()
+        try: sc = rr.score(question, [f"{c['title']}. {c['snippet']}"[:600] for c in top])
+        except Exception as x: self.event('rerank_failed', why=f'{x.__class__.__name__}: {str(x)[:200]}'); return base
+        self.event('reranked', n=len(top), seconds=round(self.clock() - t, 2))
+        adj = [v + (1.0 if c['label'] == 'verified' else 0) - (2.0 if c['marked'] else 0) for v, c in zip(sc, top)]
+        return [c for _, c in sorted(zip(adj, top), key=lambda z: -z[0])] + rest
 
     def search(self, kind, query):
         cat = blocked(query)
@@ -169,9 +206,11 @@ class Scout:
             except Exception as x: return [], f'{x.__class__.__name__}: {str(x)[:200]}', t, self.clock()
 
         t0 = self.clock()
-        if len(engines) > 1:                          # all engines at once; results merged in engine order, not arrival order
+        try:
+          if len(engines) > 1:                          # all engines at once; results merged in engine order, not arrival order
             with ThreadPoolExecutor(max_workers=len(engines), thread_name_prefix='engine') as pool: answers = list(pool.map(one, engines))
-        else: answers = [one(e) for e in engines]
+          else: answers = [one(e) for e in engines]
+        finally: self.timing['net_wait_s'] += self.clock() - t0
         if len(engines) > 1: self.event('parallel_search', search=kind, engines=len(engines), seconds=round(self.clock() - t0, 1))
         merged, seen = [], set()
         for e, (res, err, t, t_end) in zip(engines, answers):
@@ -214,7 +253,9 @@ class Scout:
         msgs = [{'role': 'system', 'content': sysmsg}, {'role': 'user', 'content': prompt}]
         for attempt in (1, 2):
             self.check_time()
-            text, pt, ct = self.chat(msgs, max_tokens)
+            t = self.clock()
+            try: text, pt, ct = self.chat(msgs, max_tokens)
+            finally: self.timing['model_s'] += self.clock() - t
             self.calls += 1; self.tokens['prompt'] += pt; self.tokens['completion'] += ct
             self.transcript.write(json.dumps({'task': task, 'attempt': attempt, 'prompt': prompt[:20000], 'answer': text[:20000]}) + '\n')
             m = re.search(r'\{.*\}', text, re.S)
@@ -280,11 +321,11 @@ class Scout:
         raw = None
         for u in tries:
             try:
-                got = self.fetch(u)
-                fin = urlsplit(self.last_final)
-                if self.last_final != u and fin.scheme in ('http', 'https') and fin.hostname:
+                got, final = self._get_waiting(u)
+                fin = urlsplit(final)
+                if final != u and fin.scheme in ('http', 'https') and fin.hostname:
                     if fin.hostname in self.blocked_hosts: raise ValueError('redirect to a blocked site')
-                    self.event('redirected', url=u[:200], to=self.last_final[:200]); u = self.last_final
+                    self.event('redirected', url=u[:200], to=final[:200]); u = final
                 raw = got; url = u
                 if u.startswith('http://') and not onion and self.network == 'tor': self.event('insecure_http', url=u)
                 break
@@ -300,6 +341,10 @@ class Scout:
             self.blocked_hosts.add(urlsplit(url).hostname); self.event('page_blocked', host=urlsplit(url).hostname, category=cat); return None
         if len(' '.join(text.split())) < MIN_TEXT:
             self.event('fetch_failed', url=url, why='almost no text (JavaScript-only or error page)'); return None
+        if doc and self.extras and self.extras.trafilatura:           # main text only: no menus, footers or cookie banners
+            main = self.extras.clean(raw, url)
+            n_main, n_full = len(' '.join((main or '').split())), len(' '.join(text.split()))
+            if n_main >= MIN_TEXT and n_main >= 0.3 * n_full: text = main; self.cleaned += 1   # not when it throws away most of the page (lists, directories)
         sha = hashlib.sha256(raw.encode('utf-8', 'replace')).hexdigest()
         page = dict(url=url, title=title, sha256=sha, fetched=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), kind=cand['kind'],
                     label=cand['label'], engine=cand['engine'], chars=len(text), norm=norm(text))
@@ -371,7 +416,7 @@ class Scout:
                 cands = []
                 for kind, text in queries:
                     cands += [c for c in self.search(kind, text) if c['url'] not in self.pages]
-                cands = rank(q, dedupe(cands))
+                cands = self.order(q, dedupe(cands))
                 kinds = [k for k in ('web', 'onion') if any(c['kind'] == k for c in cands)]
                 room = self.budget['pages'] - len(self.pages)
                 share = max(1, min(room, self.budget['pages'] // max(1, self.budget['rounds'])) // max(1, len(kinds)))
@@ -379,9 +424,12 @@ class Scout:
                     kc = [c for c in cands if c['kind'] == k]
                     picks = self.choose(q, kc, share)
                     got = tries = 0
-                    for c in picks + [c for c in kc if c not in picks]:   # Qwen's picks first, then the next ranked results
+                    queue = picks + [c for c in kc if c not in picks]     # Qwen's picks first, then the next ranked results
+                    for i, c in enumerate(queue):
                         if got >= share or tries >= share + FALLBACKS or len(self.pages) >= self.budget['pages']: break
                         if c['url'] in self.pages or urlsplit(c['url']).hostname in self.blocked_hosts: continue
+                        ahead = [x['url'] for x in queue[i:] if x['url'] not in self.pages][:min(PREFETCH, share - got + 1)]
+                        self.prefetch(ahead)                              # this page and the next ones download in parallel
                         tries += 1
                         if self.read(q, c): got += 1
                 if self.round >= self.budget['rounds']: break
@@ -395,6 +443,7 @@ class Scout:
         return status
 
     def write(self, rep, status):
+        self.pool.shutdown(wait=False, cancel_futures=True)
         def jl(name, rows):
             with open(self.out / name, 'w') as f:
                 for r in rows: f.write(json.dumps(r, ensure_ascii=False) + '\n')
@@ -407,7 +456,10 @@ class Scout:
                    rejected_quotes=self.rejected_quotes, unsupported_notes=self.unsupported, mbytes=round(self.bytes / 2**20, 2), model_calls=self.calls,
                    tokens=self.tokens, seconds=round(self.clock() - self.t0, 1), engines=sorted(self.engines),
                    engine_errors=self.engine_errors, events=self.events, blocked_hosts=sorted(self.blocked_hosts),
-                   blocked_by_category=self.blocked_counts, blocklist_rules=len(BLOCKLIST))
+                   blocked_by_category=self.blocked_counts, blocklist_rules=len(BLOCKLIST),
+                   timing=dict(model_s=round(self.timing['model_s'], 1), net_wait_s=round(self.timing['net_wait_s'], 1),
+                               other_s=round(max(0.0, self.clock() - self.t0 - self.timing['model_s'] - self.timing['net_wait_s']), 1)),
+                   extras=(self.extras.status if self.extras else {'extras': 'off'}), pages_cleaned=self.cleaned)
         (self.out / 'run.json').write_text(json.dumps(run, indent=1))
         self.transcript.close()
 

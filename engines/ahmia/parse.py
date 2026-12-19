@@ -1,5 +1,6 @@
 """Ahmia: the search form carries a one-time hidden field (name and value change); results are <li class="result">
 with a redirect link whose redirect_url parameter is the onion URL, a <p> description and a <cite> address."""
+import calendar, re
 from urllib.parse import parse_qs, urlsplit
 from minidom import parse as html
 
@@ -18,5 +19,15 @@ def parse(page, cfg):
         p = li.find('p'); desc = p.text() if p else ''
         if desc == 'No description provided': desc = ''
         seen = li.find('span', cls='lastSeen')
-        out.append({'title': a.text(), 'url': url, 'snippet': (desc + (f' (last seen {seen.text()} ago)' if seen else '')).strip()})
+        out.append({'title': a.text(), 'url': url, 'snippet': (desc + (f' (last seen {seen.text()} ago)' if seen else '')).strip(),
+                    'seen': when(seen.get('data-timestamp')) if seen else None})
     return out
+
+
+MONTHS = {m: i for i, m in enumerate(['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'], 1)}
+
+def when(stamp):
+    """Ahmia's data-timestamp, e.g. "Dec. 16, 2026, 1:33 p.m." or "May 3, 2026, noon" -> epoch seconds (UTC, day resolution)."""
+    m = re.match(r'\s*([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),\s+(\d{4})', stamp or '')
+    if not m or m.group(1).lower() not in MONTHS: return None
+    return calendar.timegm((int(m.group(3)), MONTHS[m.group(1).lower()], int(m.group(2)), 0, 0, 0))

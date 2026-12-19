@@ -111,8 +111,9 @@ class AgentScout(S.Scout):
         if not q: return 'Empty query.'
         if self.used[kind] >= self.budget['queries'][kind]: return f'No "{kind}" searches left. Open results you have, or finish.'
         self.used[kind] += 1
-        res = S.dedupe([c for c in self.search(kind, q) if c['url'] not in self.pages])
+        res = self.order(self.job['question'] + ' ' + q, S.dedupe([c for c in self.search(kind, q) if c['url'] not in self.pages]))
         if not res: return f'No {kind} results for "{q}".'
+        self.prefetch([c['url'] for c in res[:2]])     # the top results start downloading while the model decides
         lines = []
         for c in res[:15]:
             rid = f'R{len(self.results) + 1}'; self.results[rid] = c

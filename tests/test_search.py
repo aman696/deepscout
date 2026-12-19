@@ -7,6 +7,8 @@ HERE = Path(__file__).resolve().parent
 SRC = HERE.parent
 sys.path.insert(0, str(SRC))
 import engines as E, minidom, scout as S, gate as Gt     # noqa: E402
+import calendar
+E.NOW = calendar.timegm((2026, 12, 2, 0, 0, 0))     # fixtures' Ahmia 'last seen' dates are Dec 1 and Dec 16, 2026
 
 tmp = Path(tempfile.mkdtemp(prefix='cachy-search-', dir=os.environ.get('TMPDIR', '/tmp')))
 FX = HERE / 'fixtures'
@@ -360,6 +362,47 @@ sp2 = S.Scout({'question': 'q', 'profile': 'deep', 'network': 'tor'}, tmp / 'par
 r2 = sp2.search('onion', 'securedrop')
 check('parallel: one engine failing does not stop the others', r2 and [s_['engine'] for s_ in sp2.searches if s_['error']] == ['tor66'], [(s_['engine'], s_['error']) for s_ in sp2.searches])
 
+# Ahmia: results not seen alive within max_age_days (7) are dropped
+_ah = (FX / 'ahmia-results.html').read_text(); _ahh = (FX / 'ahmia-home.html').read_text()
+def _ahf(u): return _ah if 'search' in u else _ahh
+E.NOW = calendar.timegm((2026, 12, 19, 0, 0, 0)); fresh = ENG_ALL['ahmia'].search(_ahf, 'x')
+E.NOW = calendar.timegm((2027, 2, 1, 0, 0, 0)); stale = ENG_ALL['ahmia'].search(_ahf, 'x')
+E.NOW = calendar.timegm((2026, 12, 2, 0, 0, 0)); allr = ENG_ALL['ahmia'].search(_ahf, 'x')
+check('ahmia: results last seen over 7 days ago are dropped', (len(allr), len(fresh), len(stale)) == (3, 1, 0), (len(allr), len(fresh), len(stale)))
+check('ahmia: last-seen dates parsed (and junk ignored)', ENG_ALL['ahmia'].mod.when('Dec. 16, 2026, 1:33 p.m.') == calendar.timegm((2026, 12, 16, 0, 0, 0)) and ENG_ALL['ahmia'].mod.when('soon') is None)
+
+# prefetch: pages download in parallel ahead of reading; timing split model vs network
+import time as _t2
+def slow_pages(url, timeout):
+    _t2.sleep(0.3); return scout_fetch(url, timeout)
+spf = S.Scout({'question': 'Which news organisations run SecureDrop onion services?', 'profile': 'short', 'network': 'tor'}, tmp / 'pf1', chat=FakeQwen(), fetcher=slow_pages, engines=ENG)
+spf.round = 1
+cands = [dict(url=f'https://securedrop.org/p{i}', title='t', snippet='', kind='web', label='', engine='x', marked=False) for i in range(3)]
+t0 = _t2.monotonic(); spf.prefetch([c['url'] for c in cands]); got = [spf.load(c) for c in cands]; took = _t2.monotonic() - t0
+check('prefetch: 3 pages downloaded in parallel (0.3 s each, about 0.3 s total instead of 0.9 s)', took < 0.75 and all(got), round(took, 2))
+check('prefetch: waiting time is counted as network time', spf.timing['net_wait_s'] > 0.2, spf.timing)
+spf.write('# r', 'complete'); rj = json.loads((tmp / 'pf1' / 'run.json').read_text())
+check('run.json: timing (model / network / other) and extras status recorded', set(rj['timing']) == {'model_s', 'net_wait_s', 'other_s'} and rj['extras'] == {'extras': 'not imported'}, (rj['timing'], rj['extras']))
+
+# reranker and cleaner hooks (fake objects: the real ones run only inside the scout VM)
+class FakeRR:
+    def score(self, q, texts): return [10.0 if 'best' in t else 9.0 if 'good' in t else 0.0 for t in texts]
+class FakeExtras:
+    rr = FakeRR(); status = {'extras': 'fake'}; trafilatura = True
+    def clean(self, html, url=None): return 'MAIN TEXT ' + 'Sources should use Tor Browser to reach the SecureDrop instance. ' * 6
+sx = S.Scout({'question': 'q', 'profile': 'short', 'network': 'warp'}, tmp / 'rr1', chat=FakeQwen(), fetcher=scout_fetch, engines=ENG, extras=FakeExtras())
+cs = [dict(url=f'https://a.example/{i}', title=f'title {i}', snippet='best' if i == 3 else 'meh', kind='web', label='', engine='x', marked=False) for i in range(5)]
+check('rerank: the model score decides the order', sx.order('q', cs)[0]['url'] == 'https://a.example/3')
+cs[3]['marked'] = True; cs[1]['snippet'] = 'good'
+check('rerank: a "warning" label still pulls a result down (10 - 2 < 9)', sx.order('q', cs)[0]['url'] == 'https://a.example/1')
+sx.round = 1; pg = sx.load(dict(url='https://securedrop.org/directory/', title='t', snippet='', kind='web', label='', engine='x', marked=False))
+check('cleaner: the main text replaces the full page text when it is long enough', pg and pg[1].startswith('MAIN TEXT') and sx.cleaned == 1)
+class BadRR:
+    def score(self, q, t): raise RuntimeError('boom')
+class BadExtras(FakeExtras): rr = BadRR()
+sb = S.Scout({'question': 'q', 'profile': 'short', 'network': 'warp'}, tmp / 'rr2', chat=FakeQwen(), fetcher=scout_fetch, engines=ENG, extras=BadExtras())
+check('rerank: a failing reranker falls back to word overlap (logged)', len(sb.order('q', cs)) == 5 and any(e['kind'] == 'rerank_failed' for e in sb.events))
+
 # cookies: only for engines that opt in, only on their own host
 import http.cookiejar as _cj, urllib.request as _ur
 ck = S.Scout({'question': 'q', 'profile': 'short', 'network': 'tor'}, tmp / 'wide5', chat=FakeQwen(), fetcher=scout_fetch, engines=ENG_ALL).cookies
@@ -425,7 +468,7 @@ except _ue.HTTPError: down = 'refused'
 check('audit: https -> http redirect refused', down == 'refused')
 check('audit: https -> https redirect still followed', nd.redirect_request(_u.Request('https://a.example/'), None, 302, 'Found', {}, 'https://b.example/') is not None)
 # a killed research run still stops and removes its VM
-os.environ['CACHY_RESEARCH_JOBS'] = str(tmp / 'jobs')
+os.environ['CACHY_RESEARCH_JOBS'] = str(tmp / 'jobs'); os.environ['DEEPSCOUT_DEPS'] = str(tmp / 'no-deps')
 import importlib.util as _iu, signal as _sig
 _spec = _iu.spec_from_file_location('research_t', SRC / 'research.py'); R = _iu.module_from_spec(_spec); _spec.loader.exec_module(R)
 calls, vm = [], {'scout-killed': None}
@@ -442,6 +485,49 @@ old_handlers = {sg: _sig.getsignal(sg) for sg in (_sig.SIGTERM, _sig.SIGHUP, _si
 rc = R.main(['run', 'killed', 'Which outlets run SecureDrop?'])
 for sg, h in old_handlers.items(): _sig.signal(sg, h)
 check('audit: SIGTERM during a run stops and destroys the scout VM (was left running with network)', rc == 130 and 'stop' in calls and calls[-1] == 'destroy' and vm['scout-killed'] is None, (rc, calls))
+
+# extras staging: every file checked against deps.lock; a mismatch stops the run
+import hashlib as _hl
+dd = tmp / 'deps-ok'; (dd / 'wheels').mkdir(parents=True); (dd / 'models' / 'minilm-l6').mkdir(parents=True); (dd / 'models' / 'bge-m3').mkdir(parents=True)
+for rel, body in (('wheels/a-1.0-py3-none-any.whl', b'wheel'), ('models/minilm-l6/model_int8.onnx', b'onnx'), ('models/bge-m3/model_int8.onnx', b'big')):
+    (dd / rel).write_bytes(body)
+lock = tmp / 'deps.lock'; lock.write_text('# test\n' + ''.join(f'{_hl.sha256((dd / r).read_bytes()).hexdigest()}  {r}\n' for r in ('wheels/a-1.0-py3-none-any.whl', 'models/minilm-l6/model_int8.onnx', 'models/bge-m3/model_int8.onnx')))
+R.DEPS, R.DEPS_LOCK = dd, lock
+st1 = tmp / 'stage1'; st1.mkdir(); msg = R.stage_extras(st1)
+check('extras: hash-checked wheels and the small model are staged; the big model is not', msg.startswith('on (2 files') and (st1 / 'deps/wheels/a-1.0-py3-none-any.whl').exists() and not (st1 / 'deps/models/bge-m3').exists(), msg)
+(dd / 'wheels/a-1.0-py3-none-any.whl').write_bytes(b'tampered')
+try: R.stage_extras(tmp / 'stage2'); bad = 'staged'
+except R.ResearchError as e: bad = str(e)
+check('extras: a file that does not match deps.lock stops the run', 'does not match deps.lock' in bad, bad)
+R.DEPS = tmp / 'nowhere'
+check('extras: no deps folder means no extras (said so, run continues)', R.stage_extras(tmp / 'stage3').startswith('off'))
+
+# gate: source tags, cross-checks between sites, report check
+mk = lambda i, c, q, u, lab='': dict(id=i, claim=c, quote=q, title='t', url=u, label=lab)
+gn = [mk(1, 'The Guardian runs a SecureDrop instance for sources', 'The Guardian SecureDrop lets sources share documents', 'https://www.theguardian.com/securedrop'),
+      mk(2, 'ProPublica runs a SecureDrop instance for sources', 'ProPublica SecureDrop', 'https://www.propublica.org/securedrop'),
+      mk(3, 'The Guardian operates a SecureDrop instance for anonymous sources', 'Guardian SecureDrop page', 'https://securedrop.org/directory/'),
+      mk(4, 'Amnesty offers an onion service', 'our onion service', 'http://abcdefghijklmnop.onion/', 'verified')]
+check('gate: source tags (outlet, project, onion verified, blog, official, unknown)',
+      [Gt.source_tag(n['url'], n['label']) for n in gn] == ['outlet', 'outlet', 'project', 'onion, verified'] and Gt.source_tag('https://x.medium.com/a') == 'blog/forum'
+      and Gt.source_tag('https://mha.gov.in/') == 'official' and Gt.source_tag('https://example.com/') == 'unknown')
+cc = Gt.cross_check(gn)
+check('gate: the same fact on 2 sites is confirmed; a different outlet with the same wording is not', cc[1] == ['securedrop.org'] and cc[3] == ['www.theguardian.com'] and cc[2] == [] and cc[4] == [], cc)
+same_site = [gn[0], dict(gn[2], url='https://www.theguardian.com/other')]
+check('gate: two notes from the same site do not confirm each other', Gt.cross_check(same_site) == {1: [], 3: []})
+rc_ = Gt.report_check('# R\n\nThe Guardian runs SecureDrop [n1]. Amnesty International runs the BBC onion site since 2019 [n4].\nOutlets like Reuters use it too.\nok.', gn, 'Which news organizations run SecureDrop?')
+check('gate: report check flags names/numbers missing from the cited notes, and uncited facts',
+      [i['why'] for i in rc_] == ['not in the cited notes', 'no citation'] and rc_[0]['terms'] == ['2019', 'BBC', 'International'], rc_)
+gg = tmp / 'gate-v2'; shutil.copytree(out, gg)
+rg = Gt.gate(gg, tmp / 'gate-v2-clean'); md = (tmp / 'gate.md').read_text() if (tmp / 'gate.md').exists() else (gg.parent / 'gate.md').read_text()
+check('gate: gate.json has tags, cross-checks and the report check; gate.md shows them', {'source_tags', 'confirmed_by', 'multi_source_notes', 'report_check'} <= set(rg) and 'Facts confirmed by 2+ sites' in md and '(single source)' in md, sorted(rg))
+
+# answer keys and scorer
+_ss = _iu.spec_from_file_location('score_t', SRC / 'eval' / 'score.py'); SC = _iu.module_from_spec(_ss); _ss.loader.exec_module(SC)
+check('answer keys: one entry per test question, every fact has keywords', sorted(k for k in SC.KEYS if k.startswith('q')) == [f'q{i:02d}' for i in range(1, len(SC.QUESTIONS) + 1)] and all(f['any'] for k, v in SC.KEYS.items() if k.startswith('q') for f in v))
+check('scorer: short keywords match whole words only; long ones match word starts', SC.hit('DW', 'the dw site') and not SC.hit('DW', 'they dwell') and SC.hit('censor', 'censorship in iran') and not SC.hit('Tor', 'a torrent site'))
+f_, t_, _ = SC.score('q01', [{'claim': 'The Guardian runs SecureDrop, listed in the directory', 'quote': 'Freedom of the Press Foundation'}])
+check('scorer: counts the facts covered by the notes', (f_, t_) == (3, 4), (f_, t_))
 
 print('SEARCH UNIT:', 'PASS' if ok_all else 'FAIL')
 sys.exit(0 if ok_all else 1)

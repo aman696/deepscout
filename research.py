@@ -1,7 +1,7 @@
 """cachy-research: scout -> gate -> (Aman approves) -> no-network builder.
 
   cachy-research searxng start|stop|status        the SearXNG VM (install once: see docs/research/deep-search.md)
-  cachy-research run NAME "question" [--net tor|internet] [--profile plain|short|deep] [--driver script|agent] [--engines a,b] [--keep]
+  cachy-research run NAME "question" [--net tor|internet] [--profile plain|short|deep] [--driver script|agent] [--extras on|off] [--engines a,b] [--keep]
   cachy-research approve NAME                      after reading jobs/NAME/gate.md
   cachy-research build NAME                        creates builder-NAME (network = "none") with the approved dossier
 
@@ -20,13 +20,36 @@ JOBS = Path(os.environ.get('CACHY_RESEARCH_JOBS', '/mnt/shared/AI/vm/cachy-resea
 BASE = os.environ.get('CACHY_RESEARCH_BASE', 'base-20261216-node')
 PI = 'pi-0.73.1'
 NAME_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,15}')
-SCOUT_FILES = ['scout.py', 'agent_scout.py', 'engines.py', 'minidom.py', 'blocklist.txt']
+SCOUT_FILES = ['scout.py', 'agent_scout.py', 'engines.py', 'minidom.py', 'blocklist.txt', 'extras.py']
+DEPS = Path(os.environ.get('DEEPSCOUT_DEPS', '/mnt/shared/AI/vm/deepscout-deps'))   # big files on the shared drive
+DEPS_LOCK = HERE / 'deps' / 'deps.lock'                                            # their hashes, on the Linux disk
+DEPS_MODEL = 'minilm-l6'           # bge-m3 (561 MB) is over the 64 MiB import cap per file; it needs its own disk image
 EXPORTS = ['dossier.jsonl', 'searches.jsonl', 'pages.jsonl', 'report.md', 'run.json', 'transcript.jsonl']
 
 _s = importlib.util.spec_from_file_location('gate', HERE / 'gate.py'); G = importlib.util.module_from_spec(_s); _s.loader.exec_module(G)
 
 
 class ResearchError(Exception): pass
+
+
+def stage_extras(stage):
+    """Copy the page cleaner and reranker into the scout's import folder after checking every file against deps.lock.
+    Returns a short status. A missing folder means no extras; a file that does not match its hash stops the run."""
+    if not DEPS.is_dir(): return f'off ({DEPS} not found)'
+    want = {}
+    for line in DEPS_LOCK.read_text().splitlines():
+        if line.strip() and not line.startswith('#'):
+            h, rel = line.split(None, 1); want[rel.strip()] = h
+    pick = [r for r in want if r.startswith('wheels/') or r.startswith(f'models/{DEPS_MODEL}/')]
+    for rel in pick:
+        src = DEPS / rel
+        if not src.is_file() or src.is_symlink(): raise ResearchError(f'extras: {rel} missing in {DEPS} (or use --extras off)')
+        h = hashlib.sha256()
+        with open(src, 'rb') as f:
+            for chunk in iter(lambda: f.read(1 << 20), b''): h.update(chunk)
+        if h.hexdigest() != want[rel]: raise ResearchError(f'extras: {rel} does not match deps.lock - not using it (tampered or re-downloaded?)')
+        dst = stage / 'deps' / rel; dst.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(src, dst)
+    return f'on ({len(pick)} files checked)'
 
 
 def env():
@@ -74,6 +97,8 @@ def run(a):
     for f in SCOUT_FILES: shutil.copy2(HERE / f, stage / f)
     for d in sorted((HERE / 'engines').iterdir()):
         if (d / 'engine.toml').exists(): shutil.copytree(d, stage / 'engines' / d.name, ignore=shutil.ignore_patterns('__pycache__'))
+    extras = stage_extras(stage) if getattr(a, 'extras', 'on') == 'on' else 'off (--extras off)'
+    print(f'cachy-research: extras {extras}', file=sys.stderr)
     spec = dict(question=a.question, profile=a.profile, driver=a.driver, network='tor' if a.net == 'tor' else 'warp')
     if a.engines: spec['engines'] = a.engines.split(',')
     (stage / 'job.json').write_text(json.dumps(spec, indent=1))
@@ -154,6 +179,7 @@ def main(argv=None):
     x = sub.add_parser('run'); x.add_argument('name'); x.add_argument('question'); x.add_argument('--net', default='tor')
     x.add_argument('--profile', default='short', choices=['plain', 'short', 'deep']); x.add_argument('--engines'); x.add_argument('--keep', action='store_true')
     x.add_argument('--driver', default='script', choices=['script', 'agent'], help='script: the program plans each step; agent: Qwen chooses each action')
+    x.add_argument('--extras', default='on', choices=['on', 'off'], help='page cleaner + reranker (hash-checked, from DEEPSCOUT_DEPS)')
     x = sub.add_parser('approve'); x.add_argument('name')
     x = sub.add_parser('build'); x.add_argument('name')
     a = p.parse_args(argv)
