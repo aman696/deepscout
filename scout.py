@@ -10,7 +10,8 @@ Outputs in OUT (exported by the host, then checked by gate.py): dossier.jsonl, s
 
 Usage (in the guest): python3 scout.py JOB.json OUTDIR
 """
-import hashlib, http.cookiejar, json, os, re, sqlite3, ssl, sys, time, urllib.error, urllib.request
+import hashlib, http.cookiejar, json, os, re, sqlite3, ssl, sys, threading, time, urllib.error, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -110,6 +111,7 @@ class Scout:
         # No cookies, except for engines that opt in (session_cookies = true) and only on their own host, for this run only.
         hosts = sorted({urlsplit(e.cfg['search_url'].replace('{q}', 'x')).hostname for e in self.engines.values() if e.cfg.get('session_cookies')})
         self.cookies = http.cookiejar.CookieJar(http.cookiejar.DefaultCookiePolicy(allowed_domains=hosts or ['cookies.invalid']))
+        self.lock = threading.Lock()                 # engines are searched in parallel threads
         self.t0 = clock(); self.bytes = 0; self.tokens = {'prompt': 0, 'completion': 0}; self.calls = 0
         self.used = {'web': 0, 'onion': 0}; self.pages = {}; self.notes = []; self.searches = []
         self.blocked_hosts = set(); self.events = []; self.rejected_quotes = 0; self.unsupported = 0; self.blocked_counts = {}
@@ -150,20 +152,30 @@ class Scout:
         timeout = 90 if (self.network == 'tor') else 30
         got = self.fetch_raw(url, timeout)
         text, ctype, n = got[:3]
-        self.last_final = got[3] if len(got) > 3 and got[3] else url     # after redirects (e.g. an engine's click-through link)
-        self.bytes += n
+        with self.lock:
+            self.last_final = got[3] if len(got) > 3 and got[3] else url     # after redirects (e.g. an engine's click-through link)
+            self.bytes += n
         return text
 
     def search(self, kind, query):
         cat = blocked(query)
         if cat: self.event('query_blocked', category=cat); self.blocked_counts[cat] = self.blocked_counts.get(cat, 0) + 1; return []
-        merged, seen = [], set()
-        for e in self.engines.values():
-            if e.kind != kind: continue
+        engines = [e for e in self.engines.values() if e.kind == kind]
+
+        def one(e):                                   # runs in a thread: one engine, one query
             t = self.clock()
-            try: res = e.search(self.fetch, query); err = None
-            except BudgetSpent: raise
-            except Exception as x: res, err = [], f'{x.__class__.__name__}: {str(x)[:200]}'
+            try: return e.search(self.fetch, query), None, t, self.clock()
+            except BudgetSpent as x: return [], x, t, self.clock()
+            except Exception as x: return [], f'{x.__class__.__name__}: {str(x)[:200]}', t, self.clock()
+
+        t0 = self.clock()
+        if len(engines) > 1:                          # all engines at once; results merged in engine order, not arrival order
+            with ThreadPoolExecutor(max_workers=len(engines), thread_name_prefix='engine') as pool: answers = list(pool.map(one, engines))
+        else: answers = [one(e) for e in engines]
+        if len(engines) > 1: self.event('parallel_search', search=kind, engines=len(engines), seconds=round(self.clock() - t0, 1))
+        merged, seen = [], set()
+        for e, (res, err, t, t_end) in zip(engines, answers):
+            if isinstance(err, BudgetSpent): raise err
             kept = []
             for r in res:
                 cat = blocked(r['title'] + ' ' + r['snippet'] + ' ' + r['url'])
@@ -171,7 +183,7 @@ class Scout:
                 else: kept.append(r)
             res = kept
             self.searches.append(dict(round=self.round, kind=kind, engine=e.name, query=query, n=len(res), error=err,
-                                      seconds=round(self.clock() - t, 1), results=res))
+                                      seconds=round(t_end - t, 1), results=res))
             for r in res:
                 if r['url'] not in seen: seen.add(r['url']); merged.append(r)
         return merged

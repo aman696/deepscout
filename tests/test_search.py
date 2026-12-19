@@ -131,7 +131,7 @@ check('scout: a verbatim quote that does not support its claim is dropped', run[
 check('scout: notes carry source, hash, kind and network', notes[1]['kind'] == 'onion' and notes[1]['net'] == 'tor' and len(notes[1]['page_sha256']) == 64)
 rep = (out / 'report.md').read_text()
 check('scout: report citations to unknown notes are marked', '[n1]' in rep and '[n9]' not in rep and '[unverified]' in rep, rep)
-check('scout: model tolerated prose around its JSON', run['model_calls'] >= 5 and not [e for e in run['events'] if e['kind'] != 'fetch_failed'], run['events'])
+check('scout: model tolerated prose around its JSON', run['model_calls'] >= 5 and not [e for e in run['events'] if e['kind'] not in ('fetch_failed', 'parallel_search')], run['events'])
 check('scout: fallbacks are capped (share + 3 tries per kind)', sum(1 for e in run['events'] if e['kind'] == 'fetch_failed') <= 2 * (2 + 3), len(run['events']))
 
 # abuse stop-list: queries and pages
@@ -332,6 +332,34 @@ sr.blocked_hosts.add('blockedsite.example')
 got = (lambda: sr.load(dict(url='http://2fd6cemt4gmccflhm6imvdfvli3nf7zn6rfrwpsy7uhxrgbypvwf5fad.onion/out/X2', title='t', snippet='', kind='onion', label='', engine='excavator', marked=False)))
 sr.fetch_raw = lambda u, t: (WEB_PAGE, 'text/html', len(WEB_PAGE), 'http://blockedsite.example/')
 check('scout: a redirect to a blocked site is refused', got() is None)
+# parallel engine search: all onion engines at once, results merged in engine order
+import time as _time, threading as _th
+PFX = {'juhanurmih': None, 'vormweb.de': (FX / 'vormweb-results.html').read_text(), 'tor66sewe': FXP['tor66'],
+       '3bbad7fau': FXP['onionland'], '2fd6cemt4': FXP['excavator']}
+AH_HOME, AH_RES = (FX / 'ahmia-home.html').read_text(), (FX / 'ahmia-results.html').read_text()
+live = {'now': 0, 'max': 0}; lk = _th.Lock(); sizes = []
+def slow_fetch(url, timeout):
+    with lk: live['now'] += 1; live['max'] = max(live['max'], live['now'])
+    _time.sleep(0.4)
+    with lk: live['now'] -= 1
+    if 'juhanurmih' in url: page = AH_RES if '/search/' in url else AH_HOME
+    else: page = next(v for k, v in PFX.items() if k in url)
+    with lk: sizes.append(len(page))
+    return page, 'text/html', len(page)
+sp_ = S.Scout({'question': 'q', 'profile': 'deep', 'network': 'tor'}, tmp / 'par1', chat=FakeQwen(), fetcher=slow_fetch, engines=ENG_ALL); sp_.round = 1
+t0 = _time.monotonic(); res = sp_.search('onion', 'securedrop'); took = _time.monotonic() - t0
+order = [s_['engine'] for s_ in sp_.searches]
+check('parallel: 5 onion engines searched at the same time (6 fetches x 0.4 s would take 2.4 s one by one)', took < 1.3 and live['max'] >= 4, (round(took, 2), live))
+check('parallel: searches logged and merged in engine order, not arrival order', order == [n for n, e in ENG_ALL.items() if e.kind == 'onion'] and res and res[0]['engine'] == order[0], order)
+check('parallel: every engine returned results', all(s_['n'] > 0 and s_['error'] is None for s_ in sp_.searches), [(s_['engine'], s_['n'], s_['error']) for s_ in sp_.searches])
+check('parallel: byte counter adds up across threads', sp_.bytes == sum(sizes) and len(sizes) == 6, (sp_.bytes, sum(sizes), len(sizes)))
+def fail_one(url, timeout):
+    if 'tor66sewe' in url: raise OSError('engine down')
+    return slow_fetch(url, timeout)
+sp2 = S.Scout({'question': 'q', 'profile': 'deep', 'network': 'tor'}, tmp / 'par2', chat=FakeQwen(), fetcher=fail_one, engines=ENG_ALL); sp2.round = 1
+r2 = sp2.search('onion', 'securedrop')
+check('parallel: one engine failing does not stop the others', r2 and [s_['engine'] for s_ in sp2.searches if s_['error']] == ['tor66'], [(s_['engine'], s_['error']) for s_ in sp2.searches])
+
 # cookies: only for engines that opt in, only on their own host
 import http.cookiejar as _cj, urllib.request as _ur
 ck = S.Scout({'question': 'q', 'profile': 'short', 'network': 'tor'}, tmp / 'wide5', chat=FakeQwen(), fetcher=scout_fetch, engines=ENG_ALL).cookies
