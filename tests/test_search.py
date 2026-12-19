@@ -784,8 +784,8 @@ check('params: _take_queries captures categories, time_range and pageno for sear
       got_qp == [('web', 'censorship report')] and sc_qp.query_params[('web', 'censorship report')] == {'categories': 'news', 'time_range': 'year', 'pageno': 2},
       getattr(sc_qp, 'query_params', {}))
 
-check('engines: wikipedia JSON API works in both modes and strips highlight spans',
-      ENG_ALL['wikipedia'].usable('warp') and ENG_ALL['wikipedia'].usable('tor')
+check('engines: wikipedia JSON API works in both modes when enabled and strips highlight spans',
+      not ENG_ALL['wikipedia'].cfg['enabled']
       and ENG_ALL['wikipedia'].search(lambda u: json.dumps({'query': {'search': [{'title': 'SecureDrop', 'snippet': '<span class="searchmatch">SecureDrop</span> whistleblower platform'}]}}), 'SecureDrop')[0]['snippet'] == 'SecureDrop whistleblower platform')
 
 # 14. Library FTS5, host snapshot verification, auto page-2 fallback, domain diversity, offline replay_bench

@@ -35,8 +35,11 @@ class Extras:
         except Exception as x: self.status['cleaner'] = f'failed: {x.__class__.__name__}: {str(x)[:200]}'
         try:
             import pypdfium2
-            self.pdf = pypdfium2; self.status['pdf'] = 'pypdfium2 ' + getattr(getattr(pypdfium2, 'version', None), 'PYPDFIUM_INFO', '?')
-        except Exception as x: self.status['pdf'] = f'none'
+            self.pdf = pypdfium2
+            info = getattr(getattr(pypdfium2, 'version', None), 'PYPDFIUM_INFO', '?')
+            self.status['pdf'] = f'pypdfium2 {info}'
+        except Exception as x:
+            self.status['pdf'] = f'failed: {x.__class__.__name__}: {str(x)[:160]}'
         # Prefer an explicitly mounted multilingual reranker disk image (e.g. bge-m3-int8.img) when present.
         ext_model = Path(os.environ['DEEPSCOUT_MODEL_DIR']) if os.environ.get('DEEPSCOUT_MODEL_DIR') else None
         models = self.folder / 'models'

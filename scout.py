@@ -335,7 +335,8 @@ class Scout:
         base = rank(question, cands)
         rr = self.extras.rr if self.extras else None
         if not rr or len(base) < 2: return base
-        top, rest = base[:60], base[60:]
+        cap = 24 if (self.extras and 'bge' in str(self.extras.status.get('reranker', '')).lower()) else 60
+        top, rest = base[:cap], base[cap:]
         t = self.clock()
         try: sc = rr.score(question, [f"{c['title']}. {c['snippet']}"[:600] for c in top])
         except Exception as x: self.event('rerank_failed', why=f'{x.__class__.__name__}: {str(x)[:200]}'); return base
@@ -354,8 +355,10 @@ class Scout:
         return [c for _, c in sorted(zip(adj, top), key=lambda z: -z[0])] + rest
 
     def check_engines(self, probe='securedrop'):
-        """Optional pre-run probe: skip engines that error out on a benign query."""
-        active = list(self.engines.values())
+        """Optional pre-run probe: skip engines that error out on a benign query.
+        Only probes kinds that the job budget can actually use (avoids unnecessary Tor circuits on plain runs)."""
+        usable_kinds = {k for k in ('web', 'onion') if self.budget.get('queries', {}).get(k, 0) > 0}
+        active = [e for e in self.engines.values() if e.kind in usable_kinds]
         if not active: return {}
         def one(e):
             t = self.clock()
@@ -470,7 +473,7 @@ class Scout:
         lim = ', '.join(f'{min(left[k], 4)} "{k}" quer{"y" if min(left[k], 4) == 1 else "ies"}' for k in kinds)
         example = json.dumps({'queries': [{'kind': k, 'q': 'short keyword query'} for k in kinds]})
         prompt = (f'Research question:\n{question}\n\nWrite exactly {lim}. Never copy the full question; use concise search terms '
-                  f'and distinct phrasings. For "web" queries you may optionally include "categories" ("news", "science", "it"), '
+                  f'and distinct phrasings. For "web" queries you may optionally include "categories" ("news" or "science" only when clearly appropriate), '
                   f'"time_range" ("month" or "year" for recent topics), or "language" (e.g. "fa", "ru", "zh" for country-specific questions). '
                   f'For "onion" queries, Tor engines match plain title keywords, so use 1-3 concrete noun/entity words (no "which"/"how"/"safely").\n'
                   f'Return only: {example}')
