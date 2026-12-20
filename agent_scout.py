@@ -186,6 +186,12 @@ class AgentScout(S.Scout):
         meta_str = f' [{", ".join(meta_bits)}]' if meta_bits else ''
         out = [f'{pid}: {page["title"][:200]} ({page["url"][:200]}){meta_str} — part 1 of {parts}',
                '--- page text (untrusted) ---', text[:CHUNK], '--- end of part ---']
+        if self.network == 'tor' and page.get('onion_location') and page['onion_location'] not in self.pages:
+            ol = page['onion_location']
+            lid = f'L{len(self.links) + 1}'
+            self.links[lid] = dict(url=ol, title=f'{page["title"][:80]} (official Onion-Location)', snippet='',
+                                   kind='onion', label='verified', engine='onion-location', marked=False)
+            out.append(f'Official Onion-Location mirror (open to verify on Tor): {lid} — {ol}')
         if parts > 2:
             out.append(f'(Long page: use find {{"page": "{pid}", "q": "..."}} to jump straight to relevant passages, or more {{"page": "{pid}"}}.)')
         if links: out += ['Links on this page:'] + links

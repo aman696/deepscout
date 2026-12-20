@@ -37,7 +37,7 @@
 
 ## B. `deepscout` Harness & Engine Split (10–14 h)
 
-- [ ] **Investigate why earlier agent reruns saved 0 onion notes** — live Tor diagnostic with `bge-m3`, `append_only`, and `inline_support`. *(1–1.5 h)*
+- [x] **Investigated & fixed why earlier agent reruns saved 0 onion notes** — live `live-agt-20` (`gate OK`, **13 verified notes**, **0 refused**, `snapshot_verified: true`, `valid_turn_rate: 1.0` [15/15], `multi_source_notes: 2`, `exit_ip: 192.42.116.95`, 123.2 s) revealed `a_open()` never showed discovered `Onion-Location` headers to the agent; fixed in `agent_scout.py:a_open()` to register `page['onion_location']` as a top-priority `L#` link in Tor mode.
 - [x] **Hybrid scout driver** (`HybridScout` in `deepscout/agent_scout.py`: script breadth → agent link-following & gap-filling; `--driver hybrid` in `scout.py` & `research.py`; tested in `tests/test_upgrades.py`). Also fixed `status_line()` note count bug when `inline_support=True` and added `valid_turn_rate` tracking. *(Live Tor check of 0-onion-note root cause still pending live VM/Tor.)*
 - [x] **Harness-neutral `deepscout/engine/` package** (`engine/tools.json`, `engine/core.py`, `engine/__init__.py`: unified JSON Schemas ordering `thought`/`evidence` first, matching `m4/relay.py`'s `'scout'` profile exactly — verified `RELAY CHECK: True None 9`; `ResearchEngine` round-trip tested; JSON-action adapter + `dossier_version=2` in `run.json` & `gate.py`).
 - [ ] **Live-test `deep` mode** (4 rounds, 60 pages). *(0.5–1 h)*
