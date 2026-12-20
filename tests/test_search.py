@@ -546,7 +546,7 @@ check('gate: source tags (outlet, project, onion verified, blog, official, unkno
       [Gt.source_tag(n['url'], n['label']) for n in gn] == ['outlet', 'outlet', 'project', 'onion, verified'] and Gt.source_tag('https://x.medium.com/a') == 'blog/forum'
       and Gt.source_tag('https://mha.gov.in/') == 'official' and Gt.source_tag('https://example.com/') == 'unknown')
 cc = Gt.cross_check(gn)
-check('gate: the same fact on 2 sites is confirmed; a different outlet with the same wording is not', cc[1] == ['securedrop.org'] and cc[3] == ['www.theguardian.com'] and cc[2] == [] and cc[4] == [], cc)
+check('gate: the same fact on 2 sites is confirmed; a different outlet with the same wording is not', cc[1] == ['securedrop.org'] and cc[3] == ['theguardian.com'] and cc[2] == [] and cc[4] == [], cc)
 same_site = [gn[0], dict(gn[2], url='https://www.theguardian.com/other')]
 check('gate: two notes from the same site do not confirm each other', Gt.cross_check(same_site) == {1: [], 3: []})
 rc_ = Gt.report_check('# R\n\nThe Guardian runs SecureDrop [n1]. Amnesty International runs the BBC onion site since 2019 [n4].\nOutlets like Reuters use it too.\nok.', gn, 'Which news organizations run SecureDrop?')

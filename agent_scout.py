@@ -97,12 +97,16 @@ class AgentScout(S.Scout):
         self._last_tool_name = None
 
     # ---------------------------------------------------------------- loop / format guards
-    @staticmethod
-    def _action_key(act):
+    def _action_key(self, act):
         name = str(act.get('action', '')).strip().lower()
         args = act.get('args') if isinstance(act.get('args'), dict) else {}
         clean = {k: (' '.join(str(v).split()).lower() if isinstance(v, str) else v)
                  for k, v in args.items() if k not in ('thought', 'evidence')}
+        # Include current page cursor so advancing through a long page with more/read isn't flagged as a loop.
+        if name in ('more', 'read') and 'part' not in clean:
+            pid = str(clean.get('page', '')).upper()
+            if pid in self.opened:
+                clean['_part'] = self.opened[pid]['part']
         return name + ':' + json.dumps(clean, sort_keys=True, ensure_ascii=False)
 
     @staticmethod
@@ -119,6 +123,9 @@ class AgentScout(S.Scout):
 
     def _check_loop(self, act, obs):
         """Track repeated actions/errors. Returns (hint_text, should_stop)."""
+        aname = act.get('action', '').strip().lower()
+        if aname in ('finish', 'status'):
+            return '', False
         key = self._action_key(act)
         self.recent_actions.append(key)
         count = self.recent_actions.count(key)
@@ -126,13 +133,13 @@ class AgentScout(S.Scout):
         if err:
             self.recent_errors.append(err)
         err_count = self.recent_errors.count(err) if err else 0
-        if act.get('action', '').strip().lower() != 'finish' and count >= 3 and self.job.get('loop_stop', True):
-            self.event('loop_stop', action=act.get('action', ''), count=count)
+        if count >= 3 and self.job.get('loop_stop', True):
+            self.event('loop_stop', action=aname, count=count)
             return '', True
         hints = []
-        if act.get('action', '').strip().lower() != 'finish' and count == 2:
+        if count == 2:
             self.loop_hints += 1
-            self.event('loop_hint', loop_type='action', action=act.get('action', ''), count=count)
+            self.event('loop_hint', loop_type='action', action=aname, count=count)
             hints.append('LOOP WARNING: you already ran that exact action and arguments. Pick a different query/link, extract notes, or finish.')
         if err and err_count >= 2:
             self.loop_hints += 1

@@ -13,22 +13,30 @@ from urllib.parse import urlsplit
 FILES = {'dossier.jsonl': 5 * 2**20, 'searches.jsonl': 10 * 2**20, 'pages.jsonl': 5 * 2**20, 'report.md': 512 * 2**10,
          'run.json': 2**20, 'transcript.jsonl': 40 * 2**20, 'snapshots.jsonl': 20 * 2**20,
          'js_needed.jsonl': 256 * 2**10, 'js_snapshots.jsonl': 10 * 2**20}
-CTRL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]')
+CTRL = re.compile(r'[\x00-\x08\x0b-\x0d\x0e-\x1f\x7f-\x9f\u061c\u2028-\u202e\u2066-\u2069]')
 # Strip LRM/RLM (U+200E/U+200F) at render time only: they occur normally in Arabic/Hebrew/Persian web text.
-RENDER_CTRL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]')
+RENDER_CTRL = re.compile(r'[\x00-\x08\x0b-\x0d\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]')
 B64 = re.compile(r'[A-Za-z0-9+/=_-]{200,}')
 MAGIC = re.compile(r'\x7fELF|This program cannot be run in DOS mode|^#!\s*/|PK\x03\x04|%PDF-')
-SECRETS = [('private key', re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----')), ('AWS key', re.compile(r'\bAKIA[0-9A-Z]{16}\b')),
-           ('GitHub token', re.compile(r'\bgh[pousr]_[A-Za-z0-9]{36,}\b')), ('Slack token', re.compile(r'\bxox[abprs]-[A-Za-z0-9-]{10,}')),
-           ('API key (sk-)', re.compile(r'\bsk-[A-Za-z0-9_-]{20,}')), ('Google API key', re.compile(r'\bAIza[0-9A-Za-z_-]{35}\b'))]
+SECRETS = [('private key', re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----')),
+           ('AWS key', re.compile(r'\b(?:AKIA|ASIA)[0-9A-Z]{16}\b')),
+           ('GitHub token', re.compile(r'\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})\b')),
+           ('GitLab token', re.compile(r'\bglpat-[A-Za-z0-9_-]{20,}\b')),
+           ('HF token', re.compile(r'\bhf_[A-Za-z0-9]{20,}\b')),
+           ('npm token', re.compile(r'\bnpm_[A-Za-z0-9]{20,}\b')),
+           ('Slack token', re.compile(r'\bxox[abprs]-[A-Za-z0-9-]{10,}')),
+           ('API key (sk-)', re.compile(r'\bsk-[A-Za-z0-9_-]{20,}')),
+           ('Google API key', re.compile(r'\bAIza[0-9A-Za-z_-]{35}\b'))]
 NOTE_KEYS = {'id': int, 'claim': str, 'quote': str, 'url': str, 'title': str, 'page_sha256': str, 'fetched': str, 'kind': str,
              'label': str, 'net': str, 'round': int, 'verified': bool}
 OPTIONAL_NOTE_KEYS = {'published': str, 'lang': str, 'translation': str, 'tier': str}
 STALE_YEARS = 2
+ISO_FETCHED_RE = re.compile(r'^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?$')
+ZW_STRIP = re.compile(r'[\u200b-\u200f\u00ad\ufeff]')
 # The content stop-list is enforced here too: the scout VM is untrusted, so its own filter is not enough.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scout import blocked, norm    # noqa: E402  (host copies of scout.py and blocklist.txt, not the VM's)
-CAPS = {'claim': 2000, 'quote': 4000, 'url': 2000, 'title': 300, 'published': 32, 'lang': 16, 'translation': 2000, 'tier': 24}
+CAPS = {'claim': 2000, 'quote': 4000, 'url': 2000, 'title': 300, 'fetched': 32, 'published': 32, 'lang': 16, 'translation': 2000, 'tier': 24}
 _SRC = Path(__file__).resolve().parent / 'sources.toml'
 SOURCES = tomllib.loads(_SRC.read_text()) if _SRC.exists() else {}
 WORD = re.compile(r'[a-z0-9]{4,}')
@@ -51,10 +59,15 @@ def source_tag(url, label=''):
 def terms(t): return {w for w in WORD.findall(str(t).lower()) if w not in STOPW}
 
 
+def _canon_host(url):
+    h = (urlsplit(url).hostname or '').lower()
+    return h[4:] if h.startswith('www.') else h
+
+
 def cross_check(notes):
     """For each note: the OTHER sites that have a note saying much the same (shared key words). Same-site notes don't count."""
     def names(t): return {w.lower() for w in re.findall(r"(?<![\w-])[A-Z][A-Za-z0-9&'-]{2,}|\d[\d,.]*", str(t)) if len(w) > 1}
-    tt = [(n, urlsplit(n['url']).hostname, terms(n['claim']), names(n['claim']), f"{n['claim']} {n['quote']}".lower()) for n in notes]
+    tt = [(n, _canon_host(n['url']), terms(n['claim']), names(n['claim']), f"{n['claim']} {n['quote']}".lower()) for n in notes]
     out = {}
     for n, h, a, na, ta in tt:
         others = set()
@@ -135,14 +148,15 @@ def check_note(n):
     for k, cap in CAPS.items():
         if k in n and len(n[k]) > cap: return f'{k}: too long'
     sp = urlsplit(n['url'])
-    if sp.scheme not in ('http', 'https') or not sp.hostname: return 'url: not http(s)'
+    if sp.scheme not in ('http', 'https') or not sp.hostname or '\r' in n['url'] or '\n' in n['url']: return 'url: not http(s)'
+    if not ISO_FETCHED_RE.fullmatch(n['fetched'].strip()): return 'fetched: bad ISO-8601 date'
     if not re.fullmatch(r'[0-9a-f]{64}', n['page_sha256']): return 'page_sha256: bad'
     if n['kind'] not in ('web', 'onion') or n['net'] not in ('warp', 'tor', 'internet'): return 'kind/net: bad'
     if n['verified'] is not True: return 'quote not verified against the page'
     check_fields = [n['claim'], n['quote'], n['title'], n['url']] + ([n['translation']] if 'translation' in n else [])
-    cat = blocked(' '.join(check_fields))
+    cat = blocked(ZW_STRIP.sub('', ' '.join(check_fields)))
     if cat: return f'block-list ({cat})'
-    for k in ('claim', 'quote', 'title', 'url', 'translation', 'published', 'lang', 'tier'):
+    for k in ('claim', 'quote', 'title', 'url', 'fetched', 'translation', 'published', 'lang', 'tier'):
         if k not in n: continue
         p = text_problem(n[k])
         if p: return f'{k}: {p}'
@@ -173,14 +187,28 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
     snapshots = {}
     has_snapshots = isinstance(res['files'].get('snapshots.jsonl'), int)
     if has_snapshots:
-        for line in (raw / 'snapshots.jsonl').read_text('utf-8', 'replace').splitlines():
+        for li, line in enumerate((raw / 'snapshots.jsonl').read_text('utf-8', 'replace').splitlines(), 1):
             if not line.strip(): continue
             try:
                 sn = json.loads(line)
-                if isinstance(sn, dict) and isinstance(sn.get('page_sha256'), str) and isinstance(sn.get('text'), str):
-                    snapshots[sn['page_sha256']] = norm(sn['text'])
             except ValueError:
-                pass
+                res['refused'].append(dict(file='snapshots.jsonl', line=li, why='not JSON'))
+                res['ok'] = False
+                continue
+            if not isinstance(sn, dict) or not isinstance(sn.get('page_sha256'), str) or not isinstance(sn.get('text'), str):
+                res['refused'].append(dict(file='snapshots.jsonl', line=li, why='bad schema'))
+                continue
+            sha_k = sn['page_sha256']
+            if sha_k in snapshots:
+                res['refused'].append(dict(file='snapshots.jsonl', line=li, why='duplicate page_sha256'))
+                res['ok'] = False
+                continue
+            cat = blocked(ZW_STRIP.sub('', sn['text']))
+            tp = text_problem(sn['text'])
+            if cat or tp:
+                res['refused'].append(dict(file='snapshots.jsonl', line=li, why=f'block-list ({cat})' if cat else tp))
+                continue
+            snapshots[sha_k] = (norm(sn['text']), str(sn.get('url') or ''))
     notes = []
     if isinstance(res['files'].get('dossier.jsonl'), int):
         for i, line in enumerate((raw / 'dossier.jsonl').read_text('utf-8', 'replace').splitlines(), 1):
@@ -194,15 +222,19 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
             elif not why and has_snapshots:
                 snap = snapshots.get(n['page_sha256'])
                 if snap is None: why = 'no exported page snapshot for page_sha256'
-                elif norm(n['quote']) not in snap: why = 'quote not found in exported page snapshot'
+                elif snap[1] and snap[1] != n['url']: why = 'snapshot url mismatch'
+                elif norm(n['quote']) not in snap[0]: why = 'quote not found in exported page snapshot'
             if why: res['refused'].append(dict(file='dossier.jsonl', line=i, why=why, url=str(n.get('url', ''))[:200] if isinstance(n, dict) else ''))
             else: notes.append(n)
     ids = {f'n{n["id"]}' for n in notes}
     report = ''
     if isinstance(res['files'].get('report.md'), int):
         report = (raw / 'report.md').read_text('utf-8', 'replace')
-        p = text_problem(report) or (f'block-list ({blocked(report)})' if blocked(report) else None)
-        if p: res['refused'].append(dict(file='report.md', why=p)); report = ''
+        p = text_problem(report) or (f'block-list ({blocked(ZW_STRIP.sub("", report))})' if blocked(ZW_STRIP.sub('', report)) else None)
+        if p:
+            res['refused'].append(dict(file='report.md', why=p))
+            res['ok'] = False
+            report = ''
         else: report = re.sub(r'\[(n\d+)\]', lambda m: m.group(0) if m.group(1) in ids else '[removed]', report)
     run = {}
     if isinstance(res['files'].get('run.json'), int):
@@ -242,8 +274,7 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
             except ValueError:
                 pass
     import time as _time
-    ref_year = page_year(notes[0]['fetched']) if notes else _time.gmtime().tm_year
-    ref_year = ref_year or _time.gmtime().tm_year
+    ref_year = _time.gmtime().tm_year
     stale_pages = {}
     for u, pg in pages_meta.items():
         pub = pg.get('published') or pg.get('archive_date') or ''
@@ -293,8 +324,8 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
 
 
 def _defang_urls(t):
-    t = re.sub(r'\b(https?)://', r'\1\\://', t, flags=re.I)
-    return re.sub(r'\bwww\.', r'www\\.', t, flags=re.I)
+    t = re.sub(r'(?<![A-Za-z0-9])(https?)://', r'\1\\://', t, flags=re.I)
+    return re.sub(r'(?<![A-Za-z0-9])www\.', r'www\\.', t, flags=re.I)
 
 
 def safe(t):
@@ -308,9 +339,9 @@ def safe(t):
 def safe_report(text):
     """Qwen's Markdown report keeps headings, lists and bold; control chars, images, HTML, links and bare URLs are made inert."""
     t = RENDER_CTRL.sub('', str(text)).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
-    t = t.replace('![', '!\\[')
-    t = re.sub(r'\]\(', '\\](', t)                     # [text](url) no longer forms a link
-    t = re.sub(r'^\s*\[[^\]]+\]:\s*\S+', lambda m: '\\' + m.group(0).lstrip(), t, flags=re.M)   # reference-style link definitions
+    t = re.sub(r'\\*!\[', r'!\\[', t)                  # handle escaped backslashes before ![
+    t = re.sub(r'\\*\]\(', r'\\](', t)                 # handle [click\](https://evil) bypass
+    t = re.sub(r'^(\s*(?:(?:&gt;|[-*+])\s+)*)\[([^\]]+)\]:\s*\S+', r'\1\\[\2]: ', t, flags=re.M)
     return _defang_urls(t)
 
 

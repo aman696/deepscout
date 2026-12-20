@@ -45,13 +45,17 @@ def load_expected_hashes(deps_lock=DEFAULT_DEPS_LOCK):
 
 
 def verify_model_hashes(model_dir=DEFAULT_MODEL_DIR, deps_lock=DEFAULT_DEPS_LOCK):
-    """Return (ok, problem_or_empty). Verifies every pinned MiniCheck-FT5 file matches deps.lock."""
+    """Return (ok, problem_or_empty). Enforces exact pinned file set in model_dir (blocks unpinned safetensors hijack)."""
     mdir = Path(model_dir)
     expected = load_expected_hashes(deps_lock)
     if not expected:
         return False, 'no minicheck-ft5 entries found in deps.lock'
     if not mdir.is_dir():
         return False, f'model dir missing: {mdir}'
+    actual = {p.name for p in mdir.iterdir()}
+    extra = sorted(actual - set(expected))
+    if extra:
+        return False, f'unexpected unpinned file(s) in model dir: {extra}'
     for rel, want in sorted(expected.items()):
         p = mdir / rel
         if not p.is_file() or p.is_symlink():
@@ -78,7 +82,11 @@ def _default_hf_scorer(pairs, model_dir, device='cpu', max_length=1024):
     scores = []
     with torch.inference_mode():
         for doc, claim in pairs:
-            prompt = f'predict: </s> {str(doc)[:6000]} </s> {str(claim)[:1500]}'
+            c_txt = str(claim)[:1500]
+            c_ids = tok.encode(c_txt, add_special_tokens=False)
+            budget = max(64, max_length - len(c_ids) - 16)
+            d_ids = tok.encode(str(doc)[:6000], add_special_tokens=False)[:budget]
+            prompt = f'predict: </s> {tok.decode(d_ids, skip_special_tokens=True)} </s> {c_txt}'
             inp = tok(prompt, return_tensors='pt', truncation=True, max_length=max_length).to(device)
             dec_in = torch.tensor([[model.config.decoder_start_token_id]], device=device)
             logits = model(**inp, decoder_input_ids=dec_in).logits[0, -1]
@@ -121,6 +129,9 @@ def verify_notes(notes, model_dir=DEFAULT_MODEL_DIR, deps_lock=DEFAULT_DEPS_LOCK
                     'reason': f'{type(e).__name__}: {str(e)[:200]}'}
     else:
         raw_scores = list(scorer(pairs))
+    if len(raw_scores) != len(notes):
+        return {'status': 'error', 'backend': 'minicheck-ft5', 'threshold': threshold, 'flagged': [], 'scores': {},
+                'reason': f'score count mismatch: got {len(raw_scores)} for {len(notes)} notes'}
     scores, flagged = {}, []
     for n, sc in zip(notes, raw_scores):
         sc_f = round(float(sc), 4)

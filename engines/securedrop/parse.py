@@ -35,8 +35,7 @@ def parse(page, cfg, query=''):
         hay = f'{title} {oname} {landing} {desc} {host}'.lower()
         hits = sum(1 for t in toks if t in hay)
         if not hits and not broad: continue
-        if not hits and len(toks) == 1 and toks[0] in ('securedrop', 'onion'): hits = 1
-        elif not hits: continue
+        if not hits and broad: hits = 1
         snip_parts = [p for p in [
             f'Official SecureDrop instance ({oname})' if oname else 'Official SecureDrop instance',
             f'Landing: {landing}' if landing else '',

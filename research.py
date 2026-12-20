@@ -26,7 +26,7 @@ MODEL_RE = re.compile(r'[A-Za-z0-9._-]{1,80}')
 def check_name(name):
     if not NAME_RE.fullmatch(str(name)): raise ResearchError('NAME must match [a-z0-9][a-z0-9-]{0,15}')
     return name
-SCOUT_FILES = ['scout.py', 'agent_scout.py', 'engines.py', 'minidom.py', 'blocklist.txt', 'extras.py']
+SCOUT_FILES = ['scout.py', 'agent_scout.py', 'engines.py', 'minidom.py', 'blocklist.txt', 'extras.py', 'sources.toml']
 DEPS = Path(os.environ.get('DEEPSCOUT_DEPS', '/mnt/shared/AI/vm/deepscout-deps'))   # big files on the shared drive
 DEPS_LOCK = HERE / 'deps' / 'deps.lock'                                            # their hashes, on the Linux disk
 DEPS_MODEL = 'minilm-l6'           # bge-m3 (561 MB) is over the 64 MiB import cap per file; it needs its own disk image
@@ -293,6 +293,8 @@ def run(a):
 def approve(a):
     check_name(a.name)
     job = JOBS / a.name; g = json.loads((job / 'gate.json').read_text())
+    if not g.get('ok') and not getattr(a, 'force', False):
+        raise ResearchError(f'gate reported PROBLEMS for {a.name}; review {job / "gate.md"} (or pass --force to override)')
     clean = job / 'clean'
     now = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(clean.iterdir())}
     if now != g['clean_sha256']: raise ResearchError('clean dossier changed since the gate ran; refusing')
@@ -380,7 +382,7 @@ def main(argv=None):
     x.add_argument('--model', default=None, help='override model name sent to relay (e.g. mirothinker-v1.5-30b)')
     x = sub.add_parser('show'); x.add_argument('name')
     x = sub.add_parser('prune'); x.add_argument('--days', type=int, default=30); x.add_argument('--dry-run', action='store_true')
-    x = sub.add_parser('approve'); x.add_argument('name')
+    x = sub.add_parser('approve'); x.add_argument('name'); x.add_argument('--force', action='store_true', help='allow approving even when gate.json ok=false')
     x = sub.add_parser('build'); x.add_argument('name')
     a = p.parse_args(argv)
     try:

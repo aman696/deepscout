@@ -131,6 +131,11 @@ class ResearchEngine:
         parts = max(1, -(-len(o['text']) // A.CHUNK))
         if part is None:
             part = o['part'] + 1
+        else:
+            try:
+                part = int(part)
+            except (TypeError, ValueError):
+                return {'ok': False, 'error': 'part must be an integer'}
         if part < 1 or part > parts:
             return {'ok': False, 'error': f'part must be between 1 and {parts}'}
         o['part'] = part

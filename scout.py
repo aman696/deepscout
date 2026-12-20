@@ -101,10 +101,22 @@ def blocked(text):
 
 
 class NoDowngrade(urllib.request.HTTPRedirectHandler):
-    """Follow redirects, but never from https to plain http on the clear web (an exit relay could rewrite it)."""
+    """Follow http(s) redirects only; refuse https->http on clear web and refuse non-public/loopback IPs."""
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         old, new = urlsplit(req.full_url), urlsplit(newurl)
-        if old.scheme == 'https' and new.scheme == 'http' and not (new.hostname or '').endswith('.onion'):
+        if new.scheme not in ('http', 'https') or not new.hostname:
+            raise urllib.error.HTTPError(newurl, code, f'redirect to {new.scheme!r} refused', headers, fp)
+        host = new.hostname.lower().strip('[]').rstrip('.')
+        if not host.endswith('.onion') and host != 'searxng.cachy':
+            if host == 'localhost' or host.endswith(('.local', '.cachy')):
+                raise urllib.error.HTTPError(newurl, code, 'redirect to local host refused', headers, fp)
+            import ipaddress
+            try:
+                if not ipaddress.ip_address(host).is_global:
+                    raise urllib.error.HTTPError(newurl, code, 'redirect to non-public IP refused', headers, fp)
+            except ValueError:
+                pass
+        if old.scheme == 'https' and new.scheme == 'http' and not host.endswith('.onion'):
             raise urllib.error.HTTPError(newurl, code, 'redirect from https to http refused', headers, fp)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -283,7 +295,7 @@ class Scout:
         self.timing = {'model_s': 0.0, 'net_wait_s': 0.0}   # where the run's time goes: Qwen vs waiting for Tor/WARP
         self.extras = extras if extras is not None else X.Extras(HERE / 'deps')
         self.cleaned = 0; self.dead_engines = set(); self.seen_simhashes = {}; self.mirrors_skipped = 0
-        self.wayback_used = 0; self.archived_pages = 0; self.exit_ip = ''
+        self.wayback_used = 0; self.archived_pages = 0; self.exit_ip = ''; self._onion_locs = {}
         self.js_needed = []
         self.prior_notes = []
         pp = HERE / 'prior_notes.json'
@@ -325,8 +337,13 @@ class Scout:
 
     def _http_get(self, url, timeout):
         ctx = self._get_ssl_ctx()                                                # cached certificate bundle & TLS context
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler(), urllib.request.HTTPSHandler(context=ctx), NoDowngrade(),
-                                             urllib.request.HTTPCookieProcessor(self.cookies))
+        # Allow HTTP/HTTPS handlers only (never FileHandler/FTPHandler/DataHandler).
+        opener = urllib.request.OpenerDirector()
+        for h in (urllib.request.ProxyHandler(), urllib.request.UnknownHandler(),
+                  urllib.request.HTTPHandler(), urllib.request.HTTPSHandler(context=ctx),
+                  urllib.request.HTTPDefaultErrorHandler(), NoDowngrade(),
+                  urllib.request.HTTPCookieProcessor(self.cookies)):
+            opener.add_handler(h)
         req = urllib.request.Request(url, headers={'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.5',
                                                    'Accept': 'text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8'})
         with opener.open(req, timeout=timeout) as r:
@@ -334,17 +351,16 @@ class Scout:
             allow_pdf = bool(self.extras and getattr(self.extras, 'pdf', None))
             if ctype and ctype not in TEXT_TYPES and not (allow_pdf and ctype == 'application/pdf'):
                 raise ValueError(f'content type {ctype} not allowed (text only)')
-            ol = parse_onion_location(r.headers.get('Onion-Location'))
-            if ol: self._local.last_onion_location = ol
+            ol = parse_onion_location(r.headers.get('Onion-Location')) or ''
             data = r.read(PAGE_CAP + 1)
             if len(data) > PAGE_CAP: data = data[:PAGE_CAP]
             if ctype == 'application/pdf' or data.startswith(b'%PDF-'):
                 if not allow_pdf: raise ValueError('content type application/pdf not allowed (text only)')
                 extracted = self.extras.extract_pdf(data)
                 if not extracted: raise ValueError('PDF contained no extractable text')
-                return extracted, 'text/plain', len(data), r.geturl()
+                return extracted, 'text/plain', len(data), r.geturl(), ol
             cs = r.headers.get_content_charset() or 'utf-8'
-            return data.decode(cs, 'replace'), ctype, len(data), r.geturl()
+            return data.decode(cs, 'replace'), ctype, len(data), r.geturl(), ol
 
     def fetch(self, url):
         text, final = self._get(url)
@@ -358,12 +374,17 @@ class Scout:
         if sp.hostname in self.blocked_hosts: raise ValueError('site blocked')
         if self.bytes > self.budget['mbytes'] * 2**20: raise BudgetSpent('download budget')
         self.check_time()
-        self._local.last_onion_location = None
         timeout = 90 if (self.network == 'tor') else 30
         got = self.fetch_raw(url, timeout)
         text, ctype, n = got[:3]
+        ol = got[4] if len(got) > 4 else ''
+        if ol:
+            with self.lock: self._onion_locs[url] = ol
         with self.lock: self.bytes += n
-        return text, (got[3] if len(got) > 3 and got[3] else url)       # final URL after redirects (e.g. an engine's click-through link)
+        final = got[3] if len(got) > 3 and got[3] else url
+        if ol and final != url:
+            with self.lock: self._onion_locs[final] = ol
+        return text, final       # final URL after redirects (e.g. an engine's click-through link)
 
     def prefetch(self, urls):
         """Start downloading pages in the background (at most PREFETCH at a time) so they are ready when read."""
@@ -688,9 +709,12 @@ class Scout:
             try:
                 got, final = self._get_waiting(u)
                 fin = urlsplit(final)
-                if final != u and fin.scheme in ('http', 'https') and fin.hostname:
+                if final != u:
+                    if fin.scheme not in ('http', 'https') or not fin.hostname:
+                        raise ValueError(f'redirect to non-http(s) scheme refused: {fin.scheme}')
                     if fin.hostname in self.blocked_hosts: raise ValueError('redirect to a blocked site')
                     self.event('redirected', url=u[:200], to=final[:200]); u = final
+                    onion = fin.hostname.lower().endswith('.onion')
                 raw = got; url = u
                 if u.startswith('http://') and not onion and self.network == 'tor': self.event('insecure_http', url=u)
                 break
@@ -744,7 +768,8 @@ class Scout:
                         self.event('mirror_skipped', url=url[:200], same_as=prev_url[:200], dist=dist)
                         return None
             self.seen_simhashes[url] = sh
-        ol = getattr(self._local, 'last_onion_location', None)
+        with self.lock:
+            ol = self._onion_locs.pop(url, None) or self._onion_locs.pop(cand['url'], None)
         if not ol and doc:
             for m in doc.find_all('meta'):
                 if (m.get('http-equiv') or '').lower() == 'onion-location':
@@ -971,11 +996,25 @@ class Scout:
         jl('searches.jsonl', self.searches)
         jl('pages.jsonl', [{k: v for k, v in p.items() if k != 'norm'} for p in self.pages.values()])
         if self.job.get('export_snapshots', True):
-            def _snap_text(url):
-                row = self.db.execute('SELECT body FROM pages WHERE url = ?', (url,)).fetchone()
-                return row[0] if row else '\n'.join(self.page_chunks.get(url, []))
-            jl('snapshots.jsonl', [{'page_sha256': p['sha256'], 'url': p['url'], 'text': _snap_text(p['url'])}
-                                   for p in self.pages.values()])
+            # Cap total snapshots.jsonl under gate.py's 20 MiB limit (19 MiB budget margin).
+            snap_cap = 19 * 2**20
+            used_b = 0
+            snaps = []
+            for p in self.pages.values():
+                row = self.db.execute('SELECT body FROM pages WHERE url = ?', (p['url'],)).fetchone()
+                txt = row[0] if row else '\n'.join(self.page_chunks.get(p['url'], []))
+                rec = json.dumps({'page_sha256': p['sha256'], 'url': p['url'], 'text': txt}, ensure_ascii=False) + '\n'
+                nb = len(rec.encode('utf-8'))
+                if used_b + nb > snap_cap:
+                    rem = max(0, snap_cap - used_b - 512)
+                    if rem < 200:
+                        self.event('snapshot_cap_reached', total_bytes=used_b)
+                        break
+                    txt = txt.encode('utf-8')[:rem].decode('utf-8', 'ignore')
+                    rec = json.dumps({'page_sha256': p['sha256'], 'url': p['url'], 'text': txt, 'truncated': True}, ensure_ascii=False) + '\n'
+                    nb = len(rec.encode('utf-8'))
+                snaps.append(rec); used_b += nb
+            (self.out / 'snapshots.jsonl').write_text(''.join(snaps), 'utf-8')
         if self.js_needed:
             jl('js_needed.jsonl', self.js_needed)
         (self.out / 'report.md').write_text(rep)
