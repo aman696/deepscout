@@ -38,9 +38,12 @@ Full technical research report (external literature + codebase audit):
 ## Execution Order
 
 ### Step 1 — Measure & Audit (in progress)
-- [ ] Finish running S6 40-run Search+ re-benchmark (`s6-searchplus-20261219`, against untouched `6764c39` submodule)
-- [ ] Score with `eval/score.py` and compare against `49% / 46%` baseline + timing breakdown
-- [ ] Stop Qwen4 cleanly after benchmark completes
+- [x] Finish running S6 40-run Search+ re-benchmark (`s6-searchplus-20261219`, against untouched `6764c39` submodule): **`plain` 49% (48/98, 2 DDG-CAPTCHA zeros), `short` 61% (60/98, +15 pp!), 11.1 notes/run, 85 onion notes, 7 rejected quotes (down from 17), 0 gate refused**
+- [x] Score with `eval/score.py` and compare against `49% / 46%` baseline + timing breakdown
+- [x] Stop Qwen4 cleanly after benchmark completes (2 MiB VRAM used)
+- [x] **`bge-m3-int8.img` attached & benchmarked inside 2-vCPU KVM guest:** `LOAD 1.05 s`, `SCORE_20 0.91 s`, `pypdfium2 5.15.2 OK`, registered in `trust/base-images.json`, default in `research.py` (`--reranker bge-m3|minilm-l6`)
+- [x] Live tuned `searxng/settings.yml` deployed & verified (`general`: 30–34 results in 0.9–1.4 s, 0 unresponsive!)
+- [x] `m4/relay.py` (`TOOL_PROFILES` + `reasoning_effort` `off`/`xhigh`) & `net/netproxy.py` (per-host Tor `IsolateSOCKSAuth`) pushed to `cachyos-replica` (`8811149`, 12/12 host suites / 712 checks PASS)
 - [x] Inspect **SearXNG upstream engines** working vs blocked/CAPTCHA/429 on WARP (2026-12-19):
   - **Working `general` (were disabled by default!):** `brave` (20 hits, 0.81 s), `startpage` (10, 0.57 s), `wikipedia` (10, 0.64 s), `mojeek` (10, 0.64 s), `yahoo` (7, 1.68 s), `wiby` (1, 0.94 s)
   - **Working `news`:** `brave.news` (23), `duckduckgo news` (18), `bing news` (9), `wikinews` (5)
