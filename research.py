@@ -223,7 +223,9 @@ def run(a):
         raise ResearchError(f'model on 127.0.0.1:8095 failed relay engine gate ({why_eng}); '
                             f'restart offline with `qwen --stop && qwen --abliterated --no-web` (or `qwen --no-web`)')
     job = JOBS / a.name
-    if job.exists(): raise ResearchError(f'{job} exists: pick another NAME')
+    # Allow a pre-created ledger.json from cachy-ask's TaskLedger; still refuse any existing job artifacts.
+    if job.exists() and (not job.is_dir() or any(p.name != 'ledger.json' for p in job.iterdir())):
+        raise ResearchError(f'{job} exists: pick another NAME')
     if state('searxng') != 'running': searxng('start')
     stage = job / 'stage' / 'scout'; (stage / 'engines').mkdir(parents=True)
     for f in SCOUT_FILES: shutil.copy2(HERE / f, stage / f)
