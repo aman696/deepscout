@@ -438,7 +438,7 @@ sb = S.Scout({'question': 'q', 'profile': 'short', 'network': 'warp'}, tmp / 'rr
 check('rerank: a failing reranker falls back to word overlap (logged)', len(sb.order('q', cs)) == 5 and any(e['kind'] == 'rerank_failed' for e in sb.events))
 
 # cookies: only for engines that opt in, only on their own host
-import http.cookiejar as _cj, urllib.request as _ur
+import urllib.request as _ur
 ck = S.Scout({'question': 'q', 'profile': 'short', 'network': 'tor'}, tmp / 'wide5', chat=FakeQwen(), fetcher=scout_fetch, engines=ENG_ALL).cookies
 pol = ck._policy
 def ok_for(url): return not pol.is_not_allowed(_ur.urlparse(url).hostname)

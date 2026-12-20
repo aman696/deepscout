@@ -13,7 +13,7 @@ Usage (in the guest): python3 scout.py JOB.json OUTDIR
 import hashlib, http.cookiejar, json, os, re, sqlite3, ssl, sys, threading, time, tomllib, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))

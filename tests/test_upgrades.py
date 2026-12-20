@@ -1,6 +1,6 @@
 """Unit tests for the 2026-12-20 deepscout upgrades (LLM profiles, fail-closed Tor HTTP,
 lang detection, exit IP, onion liveness, stale pages, HybridScout, engine/ package, eval tools, prune, stop-list)."""
-import hashlib, importlib.util, json, os, sys, tempfile, time
+import hashlib, json, os, sys, tempfile, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -8,7 +8,6 @@ sys.path.insert(0, str(ROOT))
 
 import agent_scout as A       # noqa: E402
 import engine as ENG          # noqa: E402
-import engines as E           # noqa: E402
 import gate as G              # noqa: E402
 import research as R          # noqa: E402
 import scout as S             # noqa: E402
