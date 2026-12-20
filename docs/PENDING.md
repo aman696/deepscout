@@ -24,6 +24,8 @@
 | **F. Optional (`js-fetch` VM, NLI/MiniCheck, abliterated A/B)** | 11–18 h | ~1.5–2.5 days |
 | **Status as of 2026-12-20** | **Core, M6.4/M6.5, `js-fetch` Phases 1–4, live `hybrid`/`agent`/`deep`/`approve→build`, and MiroThinker bench complete. Only optional benchmarks & Aman's manual files (`blocklist.txt`, `answer_keys.json`) remain.** | |
 
+**2026-12-20 audit:** four rounds on both repos; 11 findings fixed (gate.md injection, snapshot opt-out, llama-server flags, relay crash, layer GC, CI); `./lint.sh` in CI; cachy KVM regression 11/11.
+
 *Estimates include implementation, unit/live tests, and benchmark wall-clock time. Multi-run benchmarks (S6/deep/Qwen A/B) are mostly waiting on Qwen4 and Tor.*
 
 ---

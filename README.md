@@ -13,16 +13,17 @@ Next agent: start with [HANDOFF.md](HANDOFF.md).
 | File | What it does |
 |---|---|
 | `scout.py` | script scout: plan, search, read, note (with quotes), check support, find gaps, report |
-| `agent_scout.py` | agent scout: the model picks every step (search / open / more / note / finish), no execution power |
+| `agent_scout.py` | agent scout: the model picks every step (search / open / more / note / finish), no execution power; `HybridScout` = script breadth, then agent depth |
+| `engine/` | harness-neutral tool schemas and JSON-action adapter (`engine/tools.json`, `engine/core.py`) for other harnesses |
 | `engines.py`, `engines/` | engine plug-ins: one folder per engine with `engine.toml` + `parse.py` |
-| `gate.py` | host-side check of a run: schema, caps, quotes, stop-list, block-list; makes reports inert |
+| `gate.py` | host-side check of a run: schema, caps, quotes re-checked against page snapshots, stop-list, block-list; treats run.json as untrusted; makes reports inert |
 | `extras.py`, `deps/deps.lock` | page cleaner (trafilatura) + reranker (MiniLM-L-6 ONNX), hash-checked, unpacked inside the scout VM; files live in `/mnt/shared/AI/vm/deepscout-deps` |
 | `sources.toml` | source-quality lists for the gate (official / outlet / ngo / project / blog) |
 | `blocklist.txt` | Aman's own block patterns (`[category] regex` per line); the child-abuse list in `scout.py` is fixed |
-| `research.py` | cachy integration: scout VM, gate, approval, no-network builder VM (`cachy-research`) |
+| `research.py` | cachy integration (`cachy-research run / show / approve / build / prune`): scout VM, gate, approval, no-network builder VM |
 | `bench_s6.py`, `eval/` | evaluation runs over the 40 questions; `eval/answer_keys.json` + `eval/score.py` measure coverage of known facts |
 | `searxng/` | install and start scripts for the SearXNG VM |
-| `docs/` | to-do list and the v2 plan |
+| `docs/` | pending work (`PENDING.md`), upgrade roadmap, to-do list, v2 plan, benchmarks |
 
 ## Engines
 
@@ -37,9 +38,13 @@ Next agent: start with [HANDOFF.md](HANDOFF.md).
 
 ## Tests
 
-    python3 -I -B tests/test_search.py
+    python3 -I -B tests/test_search.py     # 171 checks
+    python3 -I -B tests/test_upgrades.py   # 32 checks
+    ./lint.sh                              # ruff (pyflakes) + shellcheck; needs both on PATH
 
-Python 3.11+ only, no other packages. `research.py` needs cachyos-replica around it (set `CACHY_REPO` if deepscout is
+All three run in CI.
+
+The tests need Python 3.11+ only, no other packages. `research.py` needs cachyos-replica around it (set `CACHY_REPO` if deepscout is
 not checked out at `cachyos-replica/search`).
 
 Not licensed for public use; private repository.

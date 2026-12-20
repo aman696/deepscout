@@ -1,6 +1,6 @@
 # deepscout handoff
 
-Written 2026-12-19 by Claude for the next agent. The whole-project handoff (machine, rules, Aman, VMs, network) is
+Written 2026-12-19 by Claude for the next agent; files, safety layers, measurements and next steps updated 2026-12-20. The whole-project handoff (machine, rules, Aman, VMs, network) is
 `docs/HANDOFF.md` in **cachyos-replica**; read that first. This file covers the search engine only.
 
 ## What it is and why
@@ -17,14 +17,14 @@ engine lives in its own private repo and should stay harness-independent (see `d
 ```
 cachy-research run NAME "question"            (research.py, on the host)
   1. stage scout files + engines + blocklist.txt (+ hash-checked extras) → new scout VM (network tor or internet)
-  2. inside the VM: scout.py (script driver) or agent_scout.py (agent driver)
+  2. inside the VM: scout.py (script driver), agent_scout.py (agent driver) or HybridScout (script breadth → agent depth)
        plan queries → search ALL engines of a kind in parallel → filter (stop-list + block-list) → rank
        (reranker or word overlap) → Qwen picks pages → download ahead (3 in parallel) → clean text (trafilatura)
        → Qwen writes notes with exact quotes → quote must be on the page → second check: quote supports claim
        → gaps → more rounds (deep) → report citing [nX]
-  3. export dossier/searches/pages/report/run/transcript → VM stopped + destroyed (also on SIGTERM/SIGHUP)
-  4. gate.py on the host: schema, caps, text checks, stop/block-list, inert Markdown, report check, source tags,
-     cross-site confirmation → gate.md for Aman
+  3. export dossier/searches/pages/report/run/transcript/snapshots → VM stopped + destroyed (also on SIGTERM/SIGHUP)
+  4. gate.py on the host: required files, schema, caps, text checks, quote re-check against snapshots, stop/block-list,
+     inert Markdown, report check, source tags, cross-site confirmation → gate.md for Aman (`cachy-research show NAME`)
 cachy-research approve NAME   → Aman, after reading gate.md
 cachy-research build NAME     → builder VM with network "none" and only the approved notes
 ```
@@ -40,7 +40,8 @@ deep = 4 rounds, 12 web + 8 onion queries, 60 pages, 45 min.
 | File | Role |
 |---|---|
 | `scout.py` | script scout, shared machinery (fetch, prefetch, ranking, notes, timing, stop-list `ABUSE`, `blocked()`) |
-| `agent_scout.py` | agent scout (subclass); tolerant JSON parsing, step budget, notes batched |
+| `agent_scout.py` | agent scout (subclass); tolerant JSON parsing, step budget, notes batched; `HybridScout` |
+| `engine/` | harness-neutral tool schemas + JSON-action adapter (`dossier_version=2`) for Aman's own harness |
 | `engines.py` + `engines/<name>/` | plug-ins: `engine.toml` (strict keys) + `parse.py` returning title/url/snippet/label[/seen] |
 | `extras.py` | unpacks hash-checked wheels in the VM; trafilatura cleaner; ONNX reranker |
 | `gate.py` | host-side checks and gate.md; imports `blocked()` from the **host** copy of scout.py |
@@ -51,7 +52,9 @@ deep = 4 rounds, 12 web + 8 onion queries, 60 pages, 45 min.
 | `eval/questions.json`, `eval/answer_keys.json`, `eval/score.py` | 20 questions; DRAFT answer keys; coverage scorer |
 | `bench_s6.py` | evaluation runner (plain/short × N questions, resumable) |
 | `searxng/` | SearXNG VM install/start (it runs on WARP; the scout reaches it as `searxng.cachy:80`) |
-| `tests/test_search.py` | 134 checks, no network, no VM; `python3 -I -B tests/test_search.py` |
+| `tests/test_search.py` | 171 checks, no network, no VM; `python3 -I -B tests/test_search.py` |
+| `tests/test_upgrades.py` | 32 checks for the Search+ upgrades and gate hardening |
+| `lint.sh` | ruff (pyflakes) + shellcheck; runs in CI with both test files |
 
 ## Engines
 
@@ -73,8 +76,10 @@ VM; many lists online are full of clones.
 1. Fixed child-abuse stop-list `ABUSE` in scout.py (not configurable) + Aman's `blocklist.txt`: applied to queries
    (never sent), results (dropped before the model), pages (dropped, site blocked for the run), agent link labels,
    and again on the host in the gate (notes and report).
-2. The scout VM is untrusted: the gate re-checks schema, sizes, control chars, base64 blobs, binaries, secrets;
-   makes the report inert (no images/links that could load from the real IP).
+2. The scout VM is untrusted: the gate requires `dossier.jsonl`, `run.json` and `snapshots.jsonl`; re-checks schema,
+   sizes, control chars, base64 blobs, binaries, secrets; re-checks every quote against the exported page snapshot;
+   treats run.json as untrusted text; makes gate.md and the report inert (no images, HTML, links, bare URLs, control,
+   C1 or bidi characters; right-to-left marks U+200E/U+200F are allowed in notes and stripped only when shown).
 3. Fetching: http(s) only, text types only, 2 MiB page cap, https→http downgrade redirects refused, clear-web http
    over Tor tried as https first, budget caps (time, MB, pages, queries).
 4. Extras only from `deps.lock`-matching files; a mismatch stops the run.
@@ -86,6 +91,9 @@ VM; many lists online are full of clones.
   is Qwen; the rest is network). Answer-key coverage: **plain 49%, short 46%** (baseline).
 - Parallel engines over Tor: 16.8 s → 2.4 s ("securedrop", 5 engines).
 - Reranker in the VM: loads in 0.2 s, 53 results in 0.84 s. Wheels unpack in 0.6 s.
+- Search+ re-run (2026-12-20, 40 runs): answer-key coverage **plain 49%, short 61%** (+15 points), 11.1 notes/run,
+  0 refused. Live 2026-12-20: `live-deep-20` 196 notes (66 onion, 43 sites, 0 refused, 907 s); `live-hyb-20`
+  19 notes; `live-agt-21` 12 notes, 18/18 valid JSON; builder step (approve → build → no-network Pi) works.
 
 ## Decisions and reasons
 
@@ -110,7 +118,6 @@ VM; many lists online are full of clones.
 
 ## Next
 
-Open items with sizes are in `docs/search-todo.md` (18 done, 37 open). Most useful next: re-run the 40 questions with
-everything new and score them; engine health check; archive fallback; query variety and local languages; host-side
-quote re-check from page snapshots; hybrid scout. Needs Aman: block-list, answer-key review, multilingual reranker
-disk image, native tool calling (second relay tool set), WARP fetches inside Tor sessions.
+Pending work with sizes: `docs/PENDING.md` (consolidated 2026-12-20; most of `docs/search-todo.md` is done). Needs
+Aman: block-list, answer-key review, native tool calling (second relay tool set), WARP fetches inside Tor sessions.
+Optional (heavy, ask first): live non-English run, Strata quant A/B, MiroThinker in `script`/`hybrid` mode.
