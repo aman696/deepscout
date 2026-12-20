@@ -21,7 +21,7 @@ import engines as E          # noqa: E402
 import minidom               # noqa: E402
 import extras as X           # noqa: E402
 
-MODEL = 'qwen4-35b-a3b-ud-iq3_xxs'
+MODEL = os.environ.get('SCOUT_MODEL', 'qwen4-35b-a3b-ud-iq3_xxs')
 RELAY = os.environ.get('SCOUT_RELAY', 'http://127.0.0.1:8095/v1/chat/completions')
 UA = 'Mozilla/5.0 (Windows NT 10.0; rv:140.0) Gecko/20100101 Firefox/140.0'     # Tor Browser's generic ESR UA family
 TEXT_TYPES = ('text/html', 'application/xhtml+xml', 'text/plain', 'application/json')

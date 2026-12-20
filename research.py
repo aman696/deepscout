@@ -125,7 +125,9 @@ def run(a):
         step('import', sess, str(stage), '--to', '/workspace/import')
         step('start', sess, timeout=300)
         minutes = {'plain': 15, 'short': 25, 'deep': 45}[a.profile]
-        py_cmd = ('DEEPSCOUT_MODEL_DIR=/opt/bge-m3-int8/bge-m3 ' if use_bge else '') + 'python3 /workspace/import/scout/scout.py /workspace/import/scout/job.json /workspace/out'
+        py_cmd = (('DEEPSCOUT_MODEL_DIR=/opt/bge-m3-int8/bge-m3 ' if use_bge else '')
+                  + (f'SCOUT_MODEL={a.model} ' if getattr(a, 'model', None) else '')
+                  + 'python3 /workspace/import/scout/scout.py /workspace/import/scout/job.json /workspace/out')
         r = cachy('exec', '--timeout', str(minutes * 60 + 600), sess, '--', py_cmd, timeout=minutes * 60 + 900, check=False)
         (job / 'scout.log').write_text(r.stdout[-200000:] + r.stderr[-20000:])
         present = cachy('exec', '--timeout', '60', sess, '--', 'ls /workspace/out', check=False).stdout.split()
@@ -228,6 +230,7 @@ def main(argv=None):
     x.add_argument('--export-snapshots', action='store_true', help='deprecated no-op (snapshots.jsonl is now exported by default)')
     x.add_argument('--no-export-snapshots', action='store_true', help='skip exporting capped snapshots.jsonl (disables host quote re-verification)')
     x.add_argument('--js-fallback', default='off', choices=['on', 'off'], help='opt-in host-orchestrated sibling js-fetch fallback (Lightpanda, default off)')
+    x.add_argument('--model', default=None, help='override model name sent to relay (e.g. mirothinker-v1.5-30b)')
     x = sub.add_parser('show'); x.add_argument('name')
     x = sub.add_parser('prune'); x.add_argument('--days', type=int, default=30); x.add_argument('--dry-run', action='store_true')
     x = sub.add_parser('approve'); x.add_argument('name')
