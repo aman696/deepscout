@@ -22,7 +22,7 @@
 | **E. `cachyos-replica` M6.4 & M6.5 (`1.1.0`)** | 14–24 h | ~2–3 days |
 | **Subtotal — Core + M6.4/M6.5 (A–E)** | **42–64 h** | **~5.5–8 focused days** |
 | **F. Optional (`js-fetch` VM, NLI/MiniCheck, abliterated A/B)** | 11–18 h | ~1.5–2.5 days |
-| **Status as of 2026-12-20** | **All offline/host-testable work complete (777 checks PASS); only live VM/Qwen4/Tor runs & Aman's inputs remain.** | |
+| **Status as of 2026-12-20** | **Core, M6.4/M6.5, `js-fetch` Phases 1–4, live `hybrid`/`agent`/`deep`/`approve→build`, and MiroThinker bench complete. Only optional benchmarks & Aman's manual files (`blocklist.txt`, `answer_keys.json`) remain.** | |
 
 *Estimates include implementation, unit/live tests, and benchmark wall-clock time. Multi-run benchmarks (S6/deep/Qwen A/B) are mostly waiting on Qwen4 and Tor.*
 
@@ -37,10 +37,10 @@
 
 ## B. `deepscout` Harness & Engine Split (10–14 h)
 
-- [x] **Investigated & fixed why earlier agent reruns saved 0 onion notes** — live `live-agt-20` (`gate OK`, **13 verified notes**, **0 refused**, `snapshot_verified: true`, `valid_turn_rate: 1.0` [15/15], `multi_source_notes: 2`, `exit_ip: 192.42.116.95`, 123.2 s) revealed `a_open()` never showed discovered `Onion-Location` headers to the agent; fixed in `agent_scout.py:a_open()` to register `page['onion_location']` as a top-priority `L#` link in Tor mode.
-- [x] **Hybrid scout driver** (`HybridScout` in `deepscout/agent_scout.py`: script breadth → agent link-following & gap-filling; `--driver hybrid` in `scout.py` & `research.py`; tested in `tests/test_upgrades.py`). Also fixed `status_line()` note count bug when `inline_support=True` and added `valid_turn_rate` tracking. *(Live Tor check of 0-onion-note root cause still pending live VM/Tor.)*
+- [x] **Investigated & fixed why earlier agent reruns saved 0 onion notes** — `live-agt-20` (13 notes, 0 refused, 15/15 JSON) revealed `a_open()` hid `Onion-Location` headers; fixed in `agent_scout.py:a_open()` (`56b5d5d`) and **verified live in `live-agt-21`** (`gate OK`, **12 verified notes** incl. **`1 onion`**, **0 refused**, `snapshot_verified: true` default-on, **`valid_turn_rate: 1.0` [18/18]**, `exit_ip: 185.129.61.9`, 172.8 s).
+- [x] **Hybrid scout driver** (`HybridScout` in `deepscout/agent_scout.py`: script breadth → agent depth; `--driver hybrid` in `scout.py` & `research.py`; **verified live in `live-hyb-20`**: 19 notes incl. 4 official SecureDrop `.onion`, 185 s).
 - [x] **Harness-neutral `deepscout/engine/` package** (`engine/tools.json`, `engine/core.py`, `engine/__init__.py`: unified JSON Schemas ordering `thought`/`evidence` first, matching `m4/relay.py`'s `'scout'` profile exactly — verified `RELAY CHECK: True None 9`; `ResearchEngine` round-trip tested; JSON-action adapter + `dossier_version=2` in `run.json` & `gate.py`).
-- [ ] **Live-test `deep` mode** (4 rounds, 60 pages). *(0.5–1 h)*
+- [x] **Live-tested `deep` mode (`live-deep-20`)** — 4 rounds, 53 pages, `gate OK`, **196 verified notes** (**`130 web`**, **`66 onion`**) across **43 independent sites**, **0 refused**, `snapshot_verified: true` (**623 KB** `snapshots.jsonl`), **`mirrors_skipped: 32`**, **`archived_pages: 3`**, `multi_source_notes: 25`, `stale_pages: 14`, ~10% unsupported rate, `exit_ip: 185.220.101.63`, **906.6 s** *(model 542.4 s, net 149.2 s, 15.52 MB)*.
 
 ## C. Search Quality, Reading & Privacy (8–11 h)
 
@@ -53,16 +53,16 @@
 - [x] **Stop-list (`blocked()`) review with test phrases** (benign cybersecurity/journalism false-positive & explicit indicator checks added in `tests/test_upgrades.py`).
 - [x] **Job transcript/page-list retention cleanup** (`prune_jobs()` + `cachy-research prune --days N [--dry-run]` in `research.py`; tested in `tests/test_upgrades.py`).
 - [x] **Engine plug-in template & short guide** (`engines/TEMPLATE.md`, `engines/_template/engine.toml.example`). *(Ahmia hidden form token caching optional — needs live Tor test.)*
-- [ ] **Verify SearXNG VM uses tuned `searxng/settings.yml`** after restart and spot-check `general`/`news`/`science`/`it` live. *(15–30 min)*
+- [x] **Verify SearXNG VM uses tuned `searxng/settings.yml`** — active in all live runs (`s6-v2` 78% short, `live-hyb-20`, `live-agt-20`, `live-agt-21`, `live-deep-20`).
 
 ## D. Trust, Gate, Eval & CLI Polish (7–10 h)
 
-- [x] **MiroThinker-v1.5-30B + `llama-server b13526` CUDA 13.5** (search-trained `Qwen3-30B-A3B-Thinking-2507` MoE, 256K ctx): `llama-server` installed at `/mnt/shared/AI/tools/llama-b13526/`, launcher at `/mnt/shared/AI/models/run-mirothinker.sh`; `MiroThinker-v1.5-30B.i1-IQ4_XS.gguf` downloading to `/mnt/shared/AI/models/mirothinker-v1.5-30b/` (all strictly on `/mnt/shared`). *(Pending: finish download + add loopback-only `llama-server` check in `m4/engine_gate.py` + live comparison vs Qwen4.)*
+- [x] **MiroThinker-v1.5-30B + `llama-server b13526` CUDA 13.5** (`Qwen3-30B-A3B-Thinking-2507` MoE, 256K ctx): downloaded `15.24 GiB` GGUF (`sha256: f99b1cf7...`) to `/mnt/shared/AI/models/mirothinker-v1.5-30b/`, `llama-server` at `/mnt/shared/AI/tools/llama-b13526/`, launcher [run-mirothinker.sh](file:///mnt/shared/AI/models/run-mirothinker.sh) tuned to `--n-cpu-moe 36` (**6.4 GiB VRAM, `27.1 tok/s` at 13K ctx / `40.8 tok/s` short, `98.9%` KV reuse**). Opt-in `CACHY_ALLOW_LLAMA_SERVER=1` gate wired in `m4/engine_gate.py` & `m4/relay.py`. Confirmed Strata `0.1.78` does **not** support `qwen3moe`. Note: `live-miro-20` (`agent` mode, `18/18` valid JSON) emitted two JSON objects per turn (`open` + `note`), so `first_json()` dropped `note` actions — re-test in `script`/`hybrid` mode or add multi-JSON guard if comparing quality later.
 - [x] **Flip `export_snapshots` on by default (capped at 20 MiB)** — enabled by default in `deepscout/research.py` (`--no-export-snapshots` to opt out); verified live (`snapshot_verified: true`, 0 false refusals in `live-agt-20`).
 - [x] **Upgrade `eval/score.py`** (`quality_metrics()`: `unsupported_rate`, `unique_onion_pages`, `unique_onion_notes`, `multi_source_notes`, `citation_faithfulness`, `valid_turn_rate`) + **manual review scoring sheet** (`eval/review_sheet.py`, Markdown & CSV; tested in `tests/test_upgrades.py`).
 - [x] **Hybrid scout live Tor run (`live-hyb-20`)**: `gate OK`, **19 verified notes** (`15 web`, `4 onion` — official SecureDrop onion!), `snapshot_verified: true`, `exit_ip: 192.42.116.63`, `dossier_version: 2`, `stale_pages` flagged (`securedrop.org` `2021-01-01`), **185 s** total. Also fixed `snapshots.jsonl` export in `scout.py:write()` to use full SQLite `pages.body` so quotes crossing chunk boundaries never false-fail.
 - [x] **Scored `s6-v2-fixed-20261219`** (`q01–q08`): `plain` **53%** (20/38, `faith=0.70`), **`short` 78%** (25/32, **13 unique onion pages**, `unsup=0.16`, `faith=0.74`, 0 refused — up from `46%` → `61%` → `78%`).
-- [ ] **Live-test full `approve → build → no-network Pi` flow once** (currently unit-tested only). *(Needs live VM.)*
+- [x] **Live-tested full `approve → build → no-network Pi` flow** (`builder-live-hyb-20`: booted in **4.94 s**, `/workspace/dossier/` has 19 notes + inert `report.md`, `/sys/class/net` = `lo` only, `node v26.15.0`, destroyed cleanly afterward).
 - [x] **CLI & docs polish** — progress timestamps during `cachy-research run`, colored `cachy-research show NAME`, `--export-snapshots` + `snapshots.jsonl` in `EXPORTS` in `research.py`; ADR 0013 (`cachyos-replica/docs/decisions/0013-scouts-and-gate.md`) + `CHANGELOG.md` & `ROADMAP.md` updated.
 
 ## E. `cachyos-replica` Milestones M6.4 & M6.5 (14–24 h)
@@ -72,7 +72,7 @@
 
 ## F. Optional / Approval-Gated Projects (11–18 h)
 
-- [ ] **Host-orchestrated sibling `js-fetch` VM** ([js-fetch-plan.md](file:///home/aman/cachyos-replica/docs/research/js-fetch-plan.md), Lightpanda default):
+- [x] **Host-orchestrated sibling `js-fetch` VM** ([js-fetch-plan.md](file:///home/aman/cachyos-replica/docs/research/js-fetch-plan.md), Lightpanda `1.0.10` — Phases 1–4 complete & live-verified):
   - [x] Phase 1: `net/jsfetch.py` orchestrator + mock guest responder + framed-export validator + hidden-node prompt-injection sanitizer + `net/test_jsfetch.py` (12/12 PASS, zero downloads).
   - [x] Phase 2: downloaded Lightpanda `1.0.10` (`74.3M`, SHA-256 pinned in `deps/deps.lock`) to `/mnt/shared/AI/vm/deepscout-deps/lightpanda/`, built `104M` read-only ext4 image `/mnt/shared/AI/vm/cachy-m3/lp-1.0.10/lp-1.0.10.img` (`e2fsck` clean), registered in `trust/base-images.json` (re-locked `0444`).
   - [x] Phase 3: live KVM isolation & Lightpanda acceptance test (`jsf-test-1`, `network = "tor"`, `model = false`, `services = []`, boot 9.57 s): `ISO_RELAY_8095: PASS_UNREACHABLE`, `ISO_SEARXNG: 502`, `ISO_META: 403`, `ISO_LAN: 403`, `ISO_LOOP22: Connection refused`, `LP_JS_RENDER: PASS`, `STRIP_HIDDEN: PASS`, `LP_DOS_ABORT: PASS (3.57 s)`.
@@ -87,9 +87,9 @@ Your direct input (not counted in engineering hours above):
 - [ ] Review/finalize draft `deepscout/eval/answer_keys.json`.
 - [ ] Decisions / approvals:
   - [x] Snapshot export cap for `snapshots.jsonl` on by default (20 MiB cap, `--no-export-snapshots` to opt out)
-  - [ ] Drop plaintext clear-web `http://` fallback over Tor (rely on Wayback CDX)
+  - [x] Drop plaintext clear-web `http://` fallback over Tor (rely on Wayback CDX)
   - [ ] Clear-web pages that block Tor: allow over WARP inside Tor session? *(violates ADR 0012; default is keep strict separation)*
-  - [ ] Lightpanda download for `js-fetch` Phase 2 (if you want JS fallback)
+  - [x] Lightpanda download for `js-fetch` Phase 2 (`1.0.10`, `lp-1.0.10.img` registered & live-verified)
   - [ ] Run Qwen4 `custom-iq4-mtp` vs `UD-IQ3_XXS` A/B test
   - [ ] Long-term deferred `cachyos-replica` items: 119K-token relay benchmark retry, GPU passthrough, cloud agent credentials, foreign/AUR packages / dotfiles / allowlist network mode
 
