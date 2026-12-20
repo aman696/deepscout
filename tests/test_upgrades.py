@@ -259,5 +259,57 @@ with tempfile.TemporaryDirectory() as td:
               'pthc archive',
           ]))
 
+    # 13. Phase 0: all_json multi-action detection + deterministic loop breaker
+    multi = S.all_json('{"thought":"open","action":"open","args":{"id":"R1"}}\n{"thought":"save","action":"note","args":{"page":"P1"}}')
+    check('phase0: all_json finds multiple JSON action objects', len(multi) == 2 and multi[0]['action'] == 'open' and multi[1]['action'] == 'note', multi)
+    ag_p0 = A.AgentScout({'question': 'q', 'network': 'tor', 'profile': 'short'}, td / 'p0', engines={}, extras=FakeExtras())
+    msgs_p0 = [{'role': 'system', 'content': ag_p0._system_prompt()}]
+    ag_p0.chat = lambda m, mt: ('{"thought":"a","action":"open","args":{"id":"R1"}}\n{"thought":"b","action":"note","args":{"page":"P1"}}', 10, 10)
+    act_p0 = ag_p0.turn(msgs_p0)
+    check('phase0: multi-JSON turn warns model instead of silently dropping',
+          act_p0 is not None and ag_p0.multi_json_turns == 1 and 'Dropped: note' in ag_p0._turn_note,
+          (ag_p0.multi_json_turns, ag_p0._turn_note))
+    h1, s1 = ag_p0._check_loop({'action': 'search', 'args': {'kind': 'web', 'q': 'dup'}}, 'No web results')
+    h2, s2 = ag_p0._check_loop({'action': 'search', 'args': {'kind': 'web', 'q': 'dup'}}, 'No web results')
+    h3, s3 = ag_p0._check_loop({'action': 'search', 'args': {'kind': 'web', 'q': 'dup'}}, 'No web results')
+    check('phase0: loop breaker warns on 2nd repeat and stops on 3rd',
+          (not h1 and not s1) and ('LOOP WARNING' in h2 and not s2) and s3,
+          ((h1, s1), (h2, s2), (h3, s3)))
+
+    # 14. Phase 1: native tool calling + compact state block + KV-safe compaction valve
+    ag_nat = A.AgentScout({'question': 'q', 'network': 'tor', 'profile': 'short', 'native_tools': True,
+                           'append_only': True, 'compact_after_chars': 200}, td / 'nat', engines={}, extras=FakeExtras())
+    ag_nat.subquestions = [{'q': 'Who runs SecureDrop?', 'status': 'answered'}, {'q': 'What onion URL?', 'status': 'open'}]
+    ag_nat.recent_errors = ['Could not open R2: timeout']
+    ag_nat.total_turns = 4; ag_nat.valid_turns = 4
+    sb = ag_nat.state_block()
+    check('phase1: state_block renders sub-questions, dead ends, and format ratio',
+          '[x] Who runs SecureDrop?' in sb and '[ ] What onion URL?' in sb and 'Dead ends:' in sb and 'Format OK: 4/4' in sb, sb)
+    sys_before = ag_nat._system_prompt()
+    ag_nat.steps = 5
+    check('phase1: system prompt stays byte-identical (KV-cache safe)', sys_before == ag_nat._system_prompt() and len(ag_nat.tool_defs) == 9)
+    msgs_nat = [{'role': 'system', 'content': sys_before}]
+    def fake_native_chat(m, mt, tools):
+        return ({'role': 'assistant', 'content': None,
+                 'tool_calls': [{'id': 'tc_1', 'type': 'function', 'function': {'name': 'status', 'arguments': '{"thought":"check"}'}}]}, 12, 8)
+    ag_nat.tool_chat = fake_native_chat
+    act_nat = ag_nat.turn(msgs_nat)
+    obs_nat = ag_nat.do(act_nat)
+    ag_nat.observe(msgs_nat, obs_nat)
+    check('phase1: native tool call round-trips as role=tool message',
+          act_nat['action'] == 'status' and msgs_nat[-1]['role'] == 'tool' and msgs_nat[-1]['tool_call_id'] == 'tc_1',
+          (act_nat, msgs_nat[-1]))
+    # Compaction safety valve triggers only when prompt exceeds compact_after_chars
+    for k in range(6):
+        ag_nat._last_call_id = None
+        ag_nat.observe(msgs_nat, f'P{k} long page\n' + ('x' * 80))
+    check('phase1: compaction valve masks old observations past threshold',
+          ag_nat.compactions >= 1 and '(shortened)' in msgs_nat[2]['content'],
+          (ag_nat.compactions, msgs_nat[2]['content'][:100]))
+
+    # 15. verify_engine returns (bool, str) cleanly
+    ok_ve, msg_ve = R.verify_engine(59999)
+    check('phase0: verify_engine fails cleanly on unused port', (ok_ve is False) and isinstance(msg_ve, str) and bool(msg_ve), (ok_ve, msg_ve))
+
 print('UPGRADES UNIT:', 'PASS' if ok_all else 'FAIL')
 sys.exit(0 if ok_all else 1)

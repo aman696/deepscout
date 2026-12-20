@@ -135,6 +135,19 @@ def first_json(text):
     return None
 
 
+def all_json(text):
+    """All non-overlapping top-level JSON objects in text (used to detect multi-action turns)."""
+    dec = json.JSONDecoder(); out = []; i = text.find('{')
+    while i != -1:
+        try:
+            obj, end = dec.raw_decode(text, i)
+            out.append(obj)
+            i = text.find('{', end)
+        except ValueError:
+            i = text.find('{', i + 1)
+    return out
+
+
 def simhash64(text):
     """64-bit SimHash over normalized 3-word shingles (stdlib only) for mirror/clone detection."""
     words = re.findall(r'[a-z0-9]{2,}', norm(text))
@@ -271,6 +284,15 @@ class Scout:
         self.extras = extras if extras is not None else X.Extras(HERE / 'deps')
         self.cleaned = 0; self.dead_engines = set(); self.seen_simhashes = {}; self.mirrors_skipped = 0
         self.wayback_used = 0; self.archived_pages = 0; self.exit_ip = ''
+        self.js_needed = []
+        self.prior_notes = []
+        pp = HERE / 'prior_notes.json'
+        if pp.is_file():
+            try:
+                pn = json.loads(pp.read_text('utf-8', 'replace'))
+                if isinstance(pn, list): self.prior_notes = pn[:15]
+            except ValueError:
+                pass
         self.t0 = clock(); self.bytes = 0; self.tokens = {'prompt': 0, 'completion': 0}; self.calls = 0
         self.used = {'web': 0, 'onion': 0}; self.pages = {}; self.notes = []; self.searches = []; self.round = 0
         self.blocked_hosts = set(); self.events = []; self.rejected_quotes = 0; self.unsupported = 0; self.blocked_counts = {}
@@ -478,16 +500,24 @@ class Scout:
         return temp, eff
 
     # ---------------------------------------------------------------- Qwen
-    def _relay_chat(self, messages, max_tokens, task=None):
+    def _relay_chat_full(self, messages, max_tokens, task=None, tools=None, tool_choice=None, parallel_tool_calls=None):
         temp, eff = self.llm_profile(task)
         payload = {'model': MODEL, 'messages': messages, 'max_tokens': max_tokens, 'temperature': temp,
                    'reasoning_effort': eff, 'chat_template_kwargs': {'enable_thinking': eff != 'off'}}
+        if tools is not None:
+            payload['tools'] = tools
+            if tool_choice is not None: payload['tool_choice'] = tool_choice
+            if parallel_tool_calls is not None: payload['parallel_tool_calls'] = bool(parallel_tool_calls)
         body = json.dumps(payload).encode()
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))      # the relay is local, never proxied
         req = urllib.request.Request(RELAY, data=body, headers={'Content-Type': 'application/json'})
         with opener.open(req, timeout=900) as r: j = json.loads(r.read())
         u = j.get('usage') or {}
-        return j['choices'][0]['message'].get('content') or '', u.get('prompt_tokens', 0), u.get('completion_tokens', 0)
+        return j['choices'][0]['message'], u.get('prompt_tokens', 0), u.get('completion_tokens', 0)
+
+    def _relay_chat(self, messages, max_tokens, task=None):
+        msg, pt, ct = self._relay_chat_full(messages, max_tokens, task=task)
+        return msg.get('content') or '', pt, ct
 
     def _call_chat(self, msgs, max_tokens, task=None):
         if self.chat == self._relay_chat:
@@ -686,6 +716,11 @@ class Scout:
             self.blocked_counts[cat] = self.blocked_counts.get(cat, 0) + 1
             self.blocked_hosts.add(urlsplit(url).hostname); self.event('page_blocked', host=urlsplit(url).hostname, category=cat); return None
         if len(' '.join(text.split())) < MIN_TEXT:
+            low = (raw or '')[:50000].lower()
+            if '<script' in low and re.search(r'id=["\'](?:root|app|__next)["\']|<noscript\b|window\.__initial_state__', low):
+                if len(self.js_needed) < 10 and not any(x['url'] == url for x in self.js_needed):
+                    self.js_needed.append({'url': url[:2000], 'title': title[:200], 'kind': 'onion' if onion else 'web'})
+                    self.event('js_needed', url=url[:200])
             self.event('fetch_failed', url=url, why='almost no text (JavaScript-only or error page)'); return None
         meta_date = extract_page_date(raw, doc); meta_author = ''; meta_lang = ''
         if doc and self.extras and self.extras.trafilatura:           # main text only: no menus, footers or cookie banners
@@ -941,6 +976,8 @@ class Scout:
                 return row[0] if row else '\n'.join(self.page_chunks.get(url, []))
             jl('snapshots.jsonl', [{'page_sha256': p['sha256'], 'url': p['url'], 'text': _snap_text(p['url'])}
                                    for p in self.pages.values()])
+        if self.js_needed:
+            jl('js_needed.jsonl', self.js_needed)
         (self.out / 'report.md').write_text(rep)
         run = dict(dossier_version=DOSSIER_VERSION, question=self.job['question'], profile=self.job.get('profile', 'short'),
                    network=self.network, exit_ip=self.exit_ip, status=status,

@@ -30,7 +30,7 @@ SCOUT_FILES = ['scout.py', 'agent_scout.py', 'engines.py', 'minidom.py', 'blockl
 DEPS = Path(os.environ.get('DEEPSCOUT_DEPS', '/mnt/shared/AI/vm/deepscout-deps'))   # big files on the shared drive
 DEPS_LOCK = HERE / 'deps' / 'deps.lock'                                            # their hashes, on the Linux disk
 DEPS_MODEL = 'minilm-l6'           # bge-m3 (561 MB) is over the 64 MiB import cap per file; it needs its own disk image
-EXPORTS = ['dossier.jsonl', 'searches.jsonl', 'pages.jsonl', 'report.md', 'run.json', 'transcript.jsonl', 'snapshots.jsonl']
+EXPORTS = ['dossier.jsonl', 'searches.jsonl', 'pages.jsonl', 'report.md', 'run.json', 'transcript.jsonl', 'snapshots.jsonl', 'js_needed.jsonl']
 
 _s = importlib.util.spec_from_file_location('gate', HERE / 'gate.py'); G = importlib.util.module_from_spec(_s); _s.loader.exec_module(G)
 
@@ -82,6 +82,21 @@ def qwen_up():
     except OSError: return False
 
 
+def verify_engine(port=8095):
+    """Run cachy's engine gate before booting a scout VM so misconfigured servers (e.g. missing --no-web) fail fast."""
+    gp = TOP / 'm4' / 'engine_gate.py'
+    if not gp.is_file():
+        alt = Path.home() / 'cachyos-replica' / 'm4' / 'engine_gate.py'
+        gp = alt if alt.is_file() else gp
+    if not gp.is_file(): return True, ''
+    spec = importlib.util.spec_from_file_location('engine_gate', gp)
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    ok, detail = mod.verify_port(port)
+    if ok: return True, ''
+    probs = '; '.join(detail.get('problems', [])) or 'engine failed verification'
+    return False, probs
+
+
 # ---------------------------------------------------------------- SearXNG VM
 def searxng(action):
     st = state('searxng')
@@ -93,11 +108,120 @@ def searxng(action):
 
 
 # ---------------------------------------------------------------- run
+def stage_prior_notes(stage, lib_path, question, limit=10):
+    """Query an explicitly approved FTS5 library and stage background prior_notes.json (never bypasses fresh verification)."""
+    lp = Path(lib_path)
+    if not lp.is_file():
+        raise ResearchError(f'library not found: {lp}')
+    import library as L
+    lib = L.Library(lp)
+    try:
+        hits = lib.search(question, limit=limit)
+    finally:
+        lib.close()
+    cur_year = time.gmtime().tm_year
+    out = []
+    for h in hits:
+        fetched = str(h.get('fetched') or '')[:10]
+        yr = int(fetched[:4]) if len(fetched) >= 4 and fetched[:4].isdigit() else 0
+        out.append({'claim': h.get('claim', '')[:500], 'url': h.get('url', '')[:200], 'prior_date': fetched,
+                    'tag': h.get('tag', ''), 'stale': bool(yr and cur_year - yr > 2)})
+    (stage / 'prior_notes.json').write_text(json.dumps(out, ensure_ascii=False, indent=1))
+    return len(out)
+
+
+def _cachy_js_runner(JF, job_dir):
+    """Build a live hardened sibling Lightpanda VM runner via cachy (always stops + destroys VM)."""
+    def run_one(manifest, req, timeout_s):
+        m = re.search(r'^name\s*=\s*"([^"]+)"', manifest, re.M)
+        if not m:
+            raise JF.JSFetchError('manifest missing session name')
+        sess = m.group(1)
+        mpath = Path(job_dir) / f'{sess}.toml'
+        mpath.write_text(manifest)
+        try:
+            cachy('create', str(mpath), timeout=120)
+            cachy('start', sess, timeout=120)
+            url_q = shlex.quote(req['url'])
+            cmd = (f'timeout {int(req.get("timeout_s", 25))} '
+                   f'/opt/lp-1.0.10/lightpanda fetch --dump html {url_q}')
+            r = cachy('exec', '--timeout', str(int(timeout_s)), sess, '--', cmd,
+                      timeout=int(timeout_s) + 15, check=False)
+            raw_html = (r.stdout or '')[:JF.MAX_BYTES]
+            if r.returncode != 0 or not raw_html.strip():
+                return json.dumps({
+                    'ok': False, 'final_url': req['url'], 'title': '', 'text': '',
+                    'links': [], 'sha256': '', 'truncated': False,
+                    'error': f'lightpanda exit {r.returncode}: {(r.stderr or "")[:160]}',
+                }).encode('utf-8')
+            text = JF.strip_hidden_html(raw_html)
+            truncated = False
+            if len(text.encode('utf-8')) > JF.MAX_BYTES:
+                text = text.encode('utf-8')[:JF.MAX_BYTES].decode('utf-8', 'ignore')
+                truncated = True
+            return json.dumps({
+                'ok': True, 'final_url': req['url'], 'title': '',
+                'text': text, 'links': [],
+                'sha256': hashlib.sha256(text.encode('utf-8')).hexdigest(),
+                'truncated': truncated, 'error': None,
+            }).encode('utf-8')
+        finally:
+            if state(sess) not in (None, 'stopped'):
+                cachy('stop', sess, timeout=60, check=False)
+                if state(sess) not in (None, 'stopped'):
+                    cachy('stop', sess, '--force', timeout=30, check=False)
+            cachy('destroy', sess, '--yes', check=False)
+    return run_one
+
+
+def run_js_fallback(export_out, run_id, network, profile, base_img=BASE, disks=('lp-1.0.10',), runner=None):
+    """Run opt-in host-orchestrated Lightpanda sibling js-fetch VM for URLs queued in js_needed.jsonl."""
+    needed_p = Path(export_out) / 'js_needed.jsonl'
+    if not needed_p.is_file():
+        return []
+    jf_path = TOP / 'net' / 'jsfetch.py'
+    if not jf_path.is_file():
+        alt = Path.home() / 'cachyos-replica' / 'net' / 'jsfetch.py'
+        jf_path = alt if alt.is_file() else jf_path
+    if not jf_path.is_file():
+        return []
+    spec = importlib.util.spec_from_file_location('jsfetch', jf_path)
+    JF = importlib.util.module_from_spec(spec); spec.loader.exec_module(JF)
+    live_runner = runner if runner is not None else _cachy_js_runner(JF, Path(export_out).parent)
+    orch = JF.JSFetchOrchestrator(run_id=re.sub(r'[^a-z0-9-]', '', str(run_id).lower())[:12] or 'job',
+                                  network='tor' if network == 'tor' else 'internet',
+                                  profile=profile, base=base_img, disks=disks, runner=live_runner)
+    rows = []
+    for line in needed_p.read_text('utf-8', 'replace').splitlines():
+        if not line.strip(): continue
+        try: item = json.loads(line)
+        except ValueError: continue
+        if not isinstance(item, dict) or not isinstance(item.get('url'), str): continue
+        try:
+            res = orch.render(item['url'])
+            res['requested_url'] = item['url']
+            rows.append(res)
+        except JF.JSFetchError as e:
+            rows.append({'ok': False, 'requested_url': item['url'], 'error': str(e)[:200]})
+            if 'budget exhausted' in str(e) or 'not configured' in str(e):
+                break
+    if rows:
+        out_p = Path(export_out) / 'js_snapshots.jsonl'
+        with open(out_p, 'w') as f:
+            for r in rows:
+                f.write(json.dumps(r, ensure_ascii=False) + '\n')
+    return rows
+
+
 def run(a):
     check_name(a.name)
     if getattr(a, 'model', None) and not MODEL_RE.fullmatch(a.model): raise ResearchError('--model must match [A-Za-z0-9._-]{1,80}')
     if a.net not in ('tor', 'internet'): raise ResearchError('--net must be tor or internet')
     if not qwen_up(): raise ResearchError('Qwen is not running on 127.0.0.1:8095: start it with `qwen --no-web` first')
+    ok_eng, why_eng = verify_engine(8095)
+    if not ok_eng:
+        raise ResearchError(f'model on 127.0.0.1:8095 failed relay engine gate ({why_eng}); '
+                            f'restart offline with `qwen --stop && qwen --abliterated --no-web` (or `qwen --no-web`)')
     job = JOBS / a.name
     if job.exists(): raise ResearchError(f'{job} exists: pick another NAME')
     if state('searxng') != 'running': searxng('start')
@@ -105,13 +229,18 @@ def run(a):
     for f in SCOUT_FILES: shutil.copy2(HERE / f, stage / f)
     for d in sorted((HERE / 'engines').iterdir()):
         if (d / 'engine.toml').exists(): shutil.copytree(d, stage / 'engines' / d.name, ignore=shutil.ignore_patterns('__pycache__'))
+    if (HERE / 'engine').is_dir():
+        shutil.copytree(HERE / 'engine', stage / 'engine', ignore=shutil.ignore_patterns('__pycache__'))
     reranker = getattr(a, 'reranker', 'bge-m3')
     use_bge = getattr(a, 'extras', 'on') == 'on' and reranker == 'bge-m3'
     extras = stage_extras(stage, include_model=not use_bge) if getattr(a, 'extras', 'on') == 'on' else 'off (--extras off)'
-    print(f'cachy-research: extras {extras}; reranker {reranker}', file=sys.stderr)
+    tools_mode = getattr(a, 'tools', 'json')
+    lib_count = stage_prior_notes(stage, a.use_library, a.question) if getattr(a, 'use_library', None) else 0
+    print(f'cachy-research: extras {extras}; reranker {reranker}; tools {tools_mode}' + (f'; prior_notes {lib_count}' if lib_count else ''), file=sys.stderr)
     spec = dict(question=a.question, profile=a.profile, driver=a.driver, network='tor' if a.net == 'tor' else 'warp',
                 health_check=not getattr(a, 'no_health_check', False),
                 append_only=(a.driver in ('agent', 'hybrid')), inline_support=(a.driver in ('agent', 'hybrid')),
+                native_tools=(tools_mode == 'native'),
                 log_exit_ip=True, onion_liveness_check=getattr(a, 'onion_liveness', False),
                 export_snapshots=not getattr(a, 'no_export_snapshots', False),
                 js_fallback=(getattr(a, 'js_fallback', 'off') == 'on'))
@@ -121,7 +250,7 @@ def run(a):
     manifest = job / 'scout.toml'
     disks = f'["{PI}", "bge-m3-int8"]' if use_bge else f'["{PI}"]'
     env_block = '\n[env]\nDEEPSCOUT_MODEL_DIR = "/opt/bge-m3-int8/bge-m3"\n' if use_bge else ''
-    manifest.write_text(f'name = "{sess}"\nbase = "{BASE}"\ndisks = {disks}\nmodel = true\ncpus = 2\nmemory = "2048M"\n'
+    manifest.write_text(f'name = "{sess}"\nbase = "{BASE}"\ndisks = {disks}\nmodel = true\ntool_profile = "scout"\ncpus = 2\nmemory = "2048M"\n'
                         f'storage = "1G"\nnetwork = "{a.net}"\nservices = ["searxng"]\n{env_block}')
     t0 = time.monotonic(); log = []
     def step(*x, **k):
@@ -149,7 +278,11 @@ def run(a):
         if state(sess) not in (None, 'stopped'): print(f'cachy-research: WARNING {sess} is still {state(sess)}; stop it by hand', file=sys.stderr)
         for sg in (signal.SIGTERM, signal.SIGHUP): signal.signal(sg, _stop_on_signal)
         signal.signal(signal.SIGINT, signal.default_int_handler)
-    res = G.gate(job / 'export' / 'out', job / 'clean', require_snapshots=not getattr(a, 'no_export_snapshots', False))
+    if getattr(a, 'js_fallback', 'off') == 'on':
+        js_rows = run_js_fallback(job / 'export' / 'out', a.name, a.net, a.profile)
+        print(f'cachy-research: js-fallback processed {len(js_rows)} queued page(s)', file=sys.stderr)
+    res = G.gate(job / 'export' / 'out', job / 'clean', require_snapshots=not getattr(a, 'no_export_snapshots', False),
+                 minicheck=getattr(a, 'minicheck', False))
     res['wall_s'] = round(time.monotonic() - t0, 1)
     (job / 'gate.json').write_text(json.dumps(res, indent=1))
     print(f'{a.name}: gate {"OK" if res["ok"] else "PROBLEMS"}; {res["notes"]} verified note(s) from {len(res["sites"])} site(s); '
@@ -241,6 +374,9 @@ def main(argv=None):
     x.add_argument('--export-snapshots', action='store_true', help='deprecated no-op (snapshots.jsonl is now exported by default)')
     x.add_argument('--no-export-snapshots', action='store_true', help='skip exporting capped snapshots.jsonl (disables host quote re-verification)')
     x.add_argument('--js-fallback', default='off', choices=['on', 'off'], help='opt-in host-orchestrated sibling js-fetch fallback (Lightpanda, default off)')
+    x.add_argument('--minicheck', action='store_true', help='run host-side independent MiniCheck-FT5 verifier (flags low-support notes)')
+    x.add_argument('--use-library', default=None, help='opt-in path to approved FTS5 library.db for background prior notes')
+    x.add_argument('--tools', default='json', choices=['json', 'native'], help='json: prompt-parsed JSON actions; native: OpenAI tool calling via relay scout profile')
     x.add_argument('--model', default=None, help='override model name sent to relay (e.g. mirothinker-v1.5-30b)')
     x = sub.add_parser('show'); x.add_argument('name')
     x = sub.add_parser('prune'); x.add_argument('--days', type=int, default=30); x.add_argument('--dry-run', action='store_true')

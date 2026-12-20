@@ -34,3 +34,12 @@ dc31aea5b0fb9fefc9b537a65f4113980b2c40798445736a7e6565bc85161e37  wheels/pypdfiu
 72b2d02b9deddbd168e9aef5ee57636fd016585413d26f6d5846d48944343e82  lightpanda/lightpanda-1.0.10-x86_64-linux
 # Read-only ext4 disk image (registered in cachyos-replica/trust/base-images.json as lp-1.0.10):
 # af5f6c8091139117a0ae17009ea7c9fc192408237bb15e518f82a7ee6657a3ae  lp-1.0.10/lp-1.0.10.img (109051904 bytes)
+# Host-gate independent claim verifier: lytang/MiniCheck-Flan-T5-Large (MiniCheck-FT5, 770M; downloaded 2026-12-20 with Aman's approval):
+d8e91aa8739d845d2572fa8db9cb6523d06208c14fedb8f7623f49283a305653  models/minicheck-ft5/config.json
+3c4ec6a75c47200afbecd413ee6719007f701821d07b6c11a6c30237d3f9c854  models/minicheck-ft5/generation_config.json
+4b1c1345a66fdd00264819c5adfc3142debfbd3b03767a04f95a39ac2277ca21  models/minicheck-ft5/added_tokens.json
+47389dd56434a0d7d32f736ba34e895b331461980af760e955b62d5c39912626  models/minicheck-ft5/special_tokens_map.json
+d60acb128cf7b7f2536e8f38a5b18a05535c9e14c7a355904270e15b0945ea86  models/minicheck-ft5/spiece.model
+ece24e1e7d9b5a26f4e68a9519b6ea1451474811b52a9da419c9145f1f458fc0  models/minicheck-ft5/tokenizer.json
+284a01dc7b81f159449b96cd0d8814f6da64bbdb59833fe3b8398ea36a860550  models/minicheck-ft5/tokenizer_config.json
+41291881e13c6235ed47149cec903bee9493e45d9d7325587a9fa2e266c526c0  models/minicheck-ft5/pytorch_model.bin

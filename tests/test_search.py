@@ -259,7 +259,7 @@ check('agent: page text marked untrusted', 'page text (untrusted)' in obs)
 check('agent: old observations are shortened in context', any(m['content'].endswith('(shortened)') for m in ag.msgs if m['role'] == 'user'))
 res_a = Gt.gate(tmp / 'agent1', tmp / 'agent1-clean')
 check('agent: output passes the same host gate', res_a['ok'] and res_a['notes'] == 2, res_a)
-sb = A.AgentScout({'question': 'q', 'profile': 'plain', 'network': 'warp'}, tmp / 'agent2', chat=ScriptedAgent([]), fetcher=scout_fetch, engines=ENG)
+sb = A.AgentScout({'question': 'q', 'profile': 'plain', 'network': 'warp', 'loop_stop': False}, tmp / 'agent2', chat=ScriptedAgent([]), fetcher=scout_fetch, engines=ENG)
 check('agent: step budget stops a model that never finishes', sb.run() == 'stopped: step budget' and json.loads((tmp / 'agent2' / 'run.json').read_text())['rounds'] == 10)
 sc_ = A.AgentScout({'question': 'q', 'profile': 'plain', 'network': 'warp'}, tmp / 'agent3', chat=ScriptedAgent([lambda o: 'no'] * 5), fetcher=scout_fetch, engines=ENG)
 check('agent: 3 unusable replies in a row stop the run', sc_.run() == 'stopped: model gave no usable action')
@@ -278,7 +278,7 @@ check('quotes: curly vs straight apostrophes, dashes and special spaces count as
       S.norm("the organization's Landing Page - \"SecureDrop\"") == S.norm('the organization\u2019s\u00a0Landing Page \u2013 \u201cSecureDrop\u201d'))
 hint = A.mismatch('accept documents through email services, including', S.norm(WEB_PAGE))
 check('agent: a rejected quote says where it stopped matching', '"...accept documents through"' in hint and 'onion services' in hint and 'email services' in hint, hint)
-bn = A.AgentScout({'question': 'q', 'profile': 'plain', 'network': 'tor'}, tmp / 'agent6', chat=ScriptedAgent([
+bn = A.AgentScout({'question': 'q', 'profile': 'plain', 'network': 'tor', 'loop_stop': False}, tmp / 'agent6', chat=ScriptedAgent([
     lambda o: {'action': 'search', 'args': {'kind': 'web', 'q': 'securedrop'}}, lambda o: {'action': 'open', 'args': {'id': 'R1'}},
     lambda o: {'action': 'note', 'args': {'page': 'P1', 'notes': [
         {'claim': 'Outlets accept documents via onion services', 'quote': 'accept documents through onion services, including The Guardian and NRK.'},
@@ -514,7 +514,7 @@ def fake_cachy(*args, timeout=600, check=True):
     if args[0] == 'destroy': vm['scout-killed'] = None
     if args[0] == 'exec': os.kill(os.getpid(), _sig.SIGTERM)      # like `kill PID` during the scout run
     return R.sp.CompletedProcess(args, 0, '', '')
-R.cachy = fake_cachy; R.qwen_up = lambda: True; R.state = lambda n: 'running' if n == 'searxng' else vm.get(n)
+R.cachy = fake_cachy; R.qwen_up = lambda: True; R.verify_engine = lambda port=8095: (True, ''); R.state = lambda n: 'running' if n == 'searxng' else vm.get(n)
 old_handlers = {sg: _sig.getsignal(sg) for sg in (_sig.SIGTERM, _sig.SIGHUP, _sig.SIGINT)}
 rc = R.main(['run', 'killed', 'Which outlets run SecureDrop?'])
 for sg, h in old_handlers.items(): _sig.signal(sg, h)

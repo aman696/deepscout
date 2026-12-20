@@ -11,7 +11,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 FILES = {'dossier.jsonl': 5 * 2**20, 'searches.jsonl': 10 * 2**20, 'pages.jsonl': 5 * 2**20, 'report.md': 512 * 2**10,
-         'run.json': 2**20, 'transcript.jsonl': 40 * 2**20, 'snapshots.jsonl': 20 * 2**20}
+         'run.json': 2**20, 'transcript.jsonl': 40 * 2**20, 'snapshots.jsonl': 20 * 2**20,
+         'js_needed.jsonl': 256 * 2**10, 'js_snapshots.jsonl': 10 * 2**20}
 CTRL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]')
 # Strip LRM/RLM (U+200E/U+200F) at render time only: they occur normally in Arabic/Hebrew/Persian web text.
 RENDER_CTRL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]')
@@ -153,7 +154,7 @@ def page_year(date_str):
     return int(m.group(1)) if m else None
 
 
-def gate(raw, out=None, require_snapshots=True):
+def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_scorer=None):
     raw = Path(raw); out = Path(out or raw.parent / 'clean')
     res = dict(ok=True, refused=[], files={}, unexpected=[])
     for f in sorted(raw.iterdir()) if raw.exists() else []:
@@ -253,6 +254,20 @@ def gate(raw, out=None, require_snapshots=True):
         if not n.get('published') and n['url'] in pages_meta and pages_meta[n['url']].get('published'):
             yr = page_year(pages_meta[n['url']]['published'])
             if yr and ref_year - yr > STALE_YEARS: stale_pages.setdefault(n['url'], str(pages_meta[n['url']]['published'])[:10])
+    js_rendered = 0
+    if isinstance(res['files'].get('js_snapshots.jsonl'), int):
+        for line in (raw / 'js_snapshots.jsonl').read_text('utf-8', 'replace').splitlines():
+            if not line.strip(): continue
+            try:
+                jsn = json.loads(line)
+                if isinstance(jsn, dict) and jsn.get('ok') and isinstance(jsn.get('text'), str):
+                    js_rendered += 1
+            except ValueError:
+                pass
+    mc_res = None
+    if minicheck or minicheck_scorer is not None:
+        import verifier as V
+        mc_res = V.verify_notes(notes, scorer=minicheck_scorer)
     sites = Counter(urlsplit(n['url']).hostname for n in notes)
     tags = {urlsplit(n['url']).hostname: source_tag(n['url'], n['label']) for n in notes}
     confirmed = cross_check(notes)
@@ -262,7 +277,7 @@ def gate(raw, out=None, require_snapshots=True):
                kinds=dict(Counter(n['kind'] for n in notes)), labels=dict(Counter(n['label'] or 'none' for n in notes)),
                sites=dict(sites.most_common()), source_tags=tags, confirmed_by={f'n{k}': v for k, v in confirmed.items()},
                multi_source_notes=sum(1 for v in confirmed.values() if v), contradictions=contradictions, report_check=checks,
-               snapshot_verified=bool(has_snapshots), stale_pages=stale_pages,
+               snapshot_verified=bool(has_snapshots), stale_pages=stale_pages, js_rendered=js_rendered, minicheck=mc_res,
                dossier_version=run.get('dossier_version', 1),
                run={k: run.get(k) for k in ('dossier_version', 'exit_ip', 'status', 'profile', 'network', 'rounds', 'used_queries',
                'pages', 'notes', 'rejected_quotes', 'unsupported_notes', 'mbytes', 'model_calls', 'tokens', 'seconds', 'engines', 'engine_errors', 'blocked_hosts', 'timing', 'extras', 'pages_cleaned')})
@@ -316,6 +331,13 @@ def render(res, notes, report):
         tm = r['timing']
         L.append(f'- Time: Qwen {safe(tm.get("model_s"))} s, waiting for the network {safe(tm.get("net_wait_s"))} s, other {safe(tm.get("other_s"))} s; extras {safe(r.get("extras"))}; pages cleaned {safe(r.get("pages_cleaned"))}')
     if res.get('stale_pages'): L.append(f'- Stale pages (>{STALE_YEARS}y old): {len(res["stale_pages"])}')
+    if res.get('js_rendered'): L.append(f'- JS fallback pages rendered (Lightpanda sibling VM): {res["js_rendered"]}')
+    mc = res.get('minicheck')
+    if isinstance(mc, dict):
+        if mc.get('status') == 'ok':
+            L.append(f'- Independent verifier (MiniCheck-FT5): {len(mc.get("flagged", []))} flagged below {mc.get("threshold")}')
+        else:
+            L.append(f'- Independent verifier (MiniCheck-FT5): {safe(mc.get("status"))} ({safe(mc.get("reason"))})')
     if res['notes']: L.append(f'- Facts confirmed by 2+ sites: {res["multi_source_notes"]} of {res["notes"]} notes (the rest are single-source)')
     if res.get('contradictions'): L.append(f'- Possible contradictions: {len(res["contradictions"])} pair(s) (see below)')
     if res['report_check']: L.append(f'- Report check: {len(res["report_check"])} sentence(s) to look at (see below)')
@@ -325,10 +347,15 @@ def render(res, notes, report):
     if res['refused']: L += ['', '## Refused', ''] + [f'- {safe(x["file"])}{":" + str(x["line"]) if "line" in x else ""}: {safe(x["why"])}' for x in res['refused'][:100]]
     cb = res['confirmed_by']
     stale = res.get('stale_pages') or {}
+    mc_flagged = set((res.get('minicheck') or {}).get('flagged') or [])
+    mc_scores = (res.get('minicheck') or {}).get('scores') or {}
     def conf(n): return f' ✓ also {len(cb[f"n{n["id"]}"])} other site(s)' if cb.get(f'n{n["id"]}') else ' (single source)'
     def old(n): return f' [old: {safe(stale[n["url"]])}]' if n['url'] in stale else ''
+    def mcf(n):
+        nid = f'n{n["id"]}'
+        return f' [verifier-flag: {mc_scores.get(nid, 0):.2f}]' if nid in mc_flagged else ''
     def tr(n): return f'\n  *(EN translation: {safe(n["translation"])})*' if n.get('translation') else ''
-    L += ['', '## Notes', ''] + [f'- **n{n["id"]}** ({safe(n["kind"])}{", " + safe(n["label"]) if n["label"] else ""}; {safe(res["source_tags"].get(urlsplit(n["url"]).hostname, "unknown"))}{conf(n)}{old(n)}) {safe(n["claim"])}\n  > {safe(n["quote"][:400])}{tr(n)}\n  — {code(n["url"])}' for n in notes]
+    L += ['', '## Notes', ''] + [f'- **n{n["id"]}** ({safe(n["kind"])}{", " + safe(n["label"]) if n["label"] else ""}; {safe(res["source_tags"].get(urlsplit(n["url"]).hostname, "unknown"))}{conf(n)}{old(n)}{mcf(n)}) {safe(n["claim"])}\n  > {safe(n["quote"][:400])}{tr(n)}\n  — {code(n["url"])}' for n in notes]
     if res.get('contradictions'):
         L += ['', '## Possible contradictions (check both sides)', ''] + [
             f'- {", ".join(safe(x) for x in c["notes"])} ({", ".join(code(s) for s in c["sites"])}): {safe(c["claims"][0])} **vs** {safe(c["claims"][1])}'
@@ -340,5 +367,6 @@ def render(res, notes, report):
 
 
 if __name__ == '__main__':
-    r = gate(sys.argv[1])
-    print(json.dumps({k: r[k] for k in ('ok', 'notes', 'refused_notes', 'kinds', 'sites')}, indent=1))
+    use_mc = '--minicheck' in sys.argv[2:]
+    r = gate(sys.argv[1], minicheck=use_mc)
+    print(json.dumps({k: r[k] for k in ('ok', 'notes', 'refused_notes', 'kinds', 'sites', 'js_rendered')}, indent=1))
