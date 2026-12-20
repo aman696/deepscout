@@ -107,6 +107,7 @@ with tempfile.TemporaryDirectory() as td:
                 fetched='2026-12-20T00:00:00Z', kind='web', label='', net='tor', round=1, verified=True,
                 published='2021-05-01', lang='es', translation='SecureDrop launched in 2013 (EN).', tier='project')
     (raw_g / 'dossier.jsonl').write_text(json.dumps(note) + '\n')
+    (raw_g / 'snapshots.jsonl').write_text(json.dumps({'page_sha256': sha, 'url': note['url'], 'text': note['quote']}) + '\n')
     (raw_g / 'pages.jsonl').write_text(json.dumps({'url': note['url'], 'published': '2021-05-01'}) + '\n')
     (raw_g / 'report.md').write_text('SecureDrop launched in 2013 [n1].\n')
     (raw_g / 'run.json').write_text(json.dumps({'question': 'when?', 'dossier_version': 2, 'exit_ip': '198.51.100.9'}))
@@ -117,6 +118,50 @@ with tempfile.TemporaryDirectory() as td:
     check('gate: optional metadata accepted & stale page flagged',
           gres['ok'] and gres['notes'] == 1 and note['url'] in gres['stale_pages'] and '[old: 2021-05-01]' in md_text and '198.51.100.9' in md_text,
           (gres, md_text[:200]))
+
+    # 7b. Security regressions (audit 2026-12-20): run.json markdown/HTML/ANSI escape, missing snapshots, empty dir, path traversal, model quoting
+    evil_run = td / 'evil_run'; evil_run.mkdir()
+    (evil_run / 'dossier.jsonl').write_text(json.dumps(note) + '\n')
+    (evil_run / 'snapshots.jsonl').write_text(json.dumps({'page_sha256': sha, 'url': note['url'], 'text': note['quote']}) + '\n')
+    (evil_run / 'run.json').write_text(json.dumps({
+        'status': 'ok ![x](http://198.51.100.7/t.png) <img src=http://198.51.100.7/i> \x1b[31m',
+        'profile': 'short <script>alert(1)</script>',
+        'engine_errors': {'e': '![y](http://198.51.100.7/e.png)'},
+        'blocked_hosts': ['bad![z](http://198.51.100.7/b.png)'],
+        'timing': {'model_s': '![t](http://198.51.100.7/m.png)', 'net_wait_s': 0, 'other_s': 0},
+    }))
+    er = G.gate(evil_run, td / 'evil_clean')
+    emd = (td / 'gate.md').read_text()
+    import re as _re
+    has_live = bool(_re.search(r'(?<!\\)!\[|<img|<script|\x1b', emd))
+    check('security: gate.md neutralizes images/HTML/ANSI in run.json and rejects control chars',
+          not er['ok'] and not has_live and any(r['file'] == 'run.json' for r in er['refused']), (er['ok'], has_live, emd[:300]))
+
+    no_snap = td / 'no_snap'; no_snap.mkdir()
+    (no_snap / 'dossier.jsonl').write_text(json.dumps(note) + '\n')
+    (no_snap / 'run.json').write_text(json.dumps({'question': 'q'}))
+    ns = G.gate(no_snap, td / 'no_snap_clean')
+    check('security: gate refuses run missing snapshots.jsonl by default', not ns['ok'] and ns['notes'] == 0, ns)
+
+    empty_dir = td / 'empty_dir'; empty_dir.mkdir()
+    ed = G.gate(empty_dir, td / 'empty_clean')
+    check('security: gate refuses empty export directory', not ed['ok'], ed)
+
+    import types
+    trav_ok = True
+    for fn in (R.approve, R.build, R.show):
+        try:
+            fn(types.SimpleNamespace(name='../evil'))
+            trav_ok = False
+        except R.ResearchError:
+            pass
+    check('security: research.py approve/build/show reject ../evil', trav_ok)
+    model_rej = False
+    try:
+        R.run(types.SimpleNamespace(name='okname', model='m;id', net='tor', question='q', profile='short', driver='script', engines=None, keep=False))
+    except R.ResearchError:
+        model_rej = True
+    check('security: research.py rejects shell chars in --model', model_rej)
 
     # 8. HybridScout (breadth -> depth)
     fake_html = ('<html><title>SD Guide</title><body><main>'

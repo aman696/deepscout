@@ -151,7 +151,7 @@ def page_year(date_str):
     return int(m.group(1)) if m else None
 
 
-def gate(raw, out=None):
+def gate(raw, out=None, require_snapshots=True):
     raw = Path(raw); out = Path(out or raw.parent / 'clean')
     res = dict(ok=True, refused=[], files={}, unexpected=[])
     for f in sorted(raw.iterdir()) if raw.exists() else []:
@@ -163,8 +163,13 @@ def gate(raw, out=None):
         if p.stat().st_size > cap: res['files'][name] = f'over {cap} bytes'; res['ok'] = False; continue
         res['files'][name] = p.stat().st_size
     if res['unexpected']: res['ok'] = False
+    for req_file in ('dossier.jsonl', 'run.json'):
+        if not isinstance(res['files'].get(req_file), int):
+            res['refused'].append(dict(file=req_file, why='missing required file'))
+            res['ok'] = False
     snapshots = {}
-    if isinstance(res['files'].get('snapshots.jsonl'), int):
+    has_snapshots = isinstance(res['files'].get('snapshots.jsonl'), int)
+    if has_snapshots:
         for line in (raw / 'snapshots.jsonl').read_text('utf-8', 'replace').splitlines():
             if not line.strip(): continue
             try:
@@ -176,10 +181,14 @@ def gate(raw, out=None):
     notes = []
     if isinstance(res['files'].get('dossier.jsonl'), int):
         for i, line in enumerate((raw / 'dossier.jsonl').read_text('utf-8', 'replace').splitlines(), 1):
+            if not line.strip(): continue
             try: n = json.loads(line)
             except ValueError: res['refused'].append(dict(file='dossier.jsonl', line=i, why='not JSON')); continue
             why = check_note(n)
-            if not why and snapshots:
+            if not why and require_snapshots and not has_snapshots:
+                why = 'snapshots.jsonl missing — cannot re-verify quote on host'
+                res['ok'] = False
+            elif not why and has_snapshots:
                 snap = snapshots.get(n['page_sha256'])
                 if snap is None: why = 'no exported page snapshot for page_sha256'
                 elif norm(n['quote']) not in snap: why = 'quote not found in exported page snapshot'
@@ -194,8 +203,29 @@ def gate(raw, out=None):
         else: report = re.sub(r'\[(n\d+)\]', lambda m: m.group(0) if m.group(1) in ids else '[removed]', report)
     run = {}
     if isinstance(res['files'].get('run.json'), int):
-        try: run = json.loads((raw / 'run.json').read_text())
-        except ValueError: res['refused'].append(dict(file='run.json', why='not JSON'))
+        run_raw = (raw / 'run.json').read_text('utf-8', 'replace')
+        def _has_ctrl(v):
+            if isinstance(v, str): return bool(CTRL.search(v))
+            if isinstance(v, dict): return any(_has_ctrl(k) or _has_ctrl(x) for k, x in v.items())
+            if isinstance(v, list): return any(_has_ctrl(x) for x in v)
+            return False
+        if CTRL.search(run_raw):
+            res['refused'].append(dict(file='run.json', why='control characters'))
+            res['ok'] = False
+        try:
+            parsed_run = json.loads(run_raw)
+            if isinstance(parsed_run, dict):
+                run = parsed_run
+                if _has_ctrl(run) and not any(r.get('file') == 'run.json' and r.get('why') == 'control characters' for r in res['refused']):
+                    res['refused'].append(dict(file='run.json', why='control characters'))
+                    res['ok'] = False
+            else:
+                res['refused'].append(dict(file='run.json', why='not a JSON object')); res['ok'] = False
+        except ValueError:
+            res['refused'].append(dict(file='run.json', why='not JSON')); res['ok'] = False
+    if require_snapshots and not has_snapshots:
+        res['refused'].append(dict(file='snapshots.jsonl', why='missing required file'))
+        res['ok'] = False
     pages_meta = {}
     if isinstance(res['files'].get('pages.jsonl'), int):
         for line in (raw / 'pages.jsonl').read_text('utf-8', 'replace').splitlines():
@@ -227,7 +257,7 @@ def gate(raw, out=None):
                kinds=dict(Counter(n['kind'] for n in notes)), labels=dict(Counter(n['label'] or 'none' for n in notes)),
                sites=dict(sites.most_common()), source_tags=tags, confirmed_by={f'n{k}': v for k, v in confirmed.items()},
                multi_source_notes=sum(1 for v in confirmed.values() if v), contradictions=contradictions, report_check=checks,
-               snapshot_verified=bool(snapshots), stale_pages=stale_pages,
+               snapshot_verified=bool(has_snapshots), stale_pages=stale_pages,
                dossier_version=run.get('dossier_version', 1),
                run={k: run.get(k) for k in ('dossier_version', 'exit_ip', 'status', 'profile', 'network', 'rounds', 'used_queries',
                'pages', 'notes', 'rejected_quotes', 'unsupported_notes', 'mbytes', 'model_calls', 'tokens', 'seconds', 'engines', 'engine_errors', 'blocked_hosts', 'timing', 'extras', 'pages_cleaned')})
@@ -243,55 +273,57 @@ def gate(raw, out=None):
 
 
 def safe(t):
-    """Text from the web, made inert for Markdown viewers: no images, HTML, autolinks or link syntax that could load or
-    open anything (a remote image in a previewer would reveal the host's real IP, outside Tor/WARP)."""
-    t = str(t).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    """Text from the web or untrusted VM, made inert for Markdown viewers and terminals: strips control characters
+    and escapes images, HTML, autolinks and link syntax (a remote image would reveal the host's real IP)."""
+    t = CTRL.sub('', str(t)).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
     return re.sub(r'([!\[\]()`*_|])', r'\\\1', t)
 
 
 def safe_report(text):
-    """Qwen's Markdown report keeps headings, lists and bold; images, HTML and links are made inert."""
-    t = str(text).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    """Qwen's Markdown report keeps headings, lists and bold; control chars, images, HTML and links are made inert."""
+    t = CTRL.sub('', str(text)).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
     t = t.replace('![', '!\\[')
     t = re.sub(r'\]\(', '\\](', t)                     # [text](url) no longer forms a link
     t = re.sub(r'^\s*\[[^\]]+\]:\s*\S+', lambda m: '\\' + m.group(0).lstrip(), t, flags=re.M)   # reference-style link definitions
     return t
 
 
-def code(t): return '`' + str(t).replace('`', "'") + '`'
+def code(t): return '`' + CTRL.sub('', str(t)).replace('`', "'") + '`'
 
 
 def render(res, notes, report):
     r = res['run']; L = [f'# Gate report — {"OK" if res["ok"] else "PROBLEMS"}', '',
                          '> Web text below is shown as plain text. URLs are not links on purpose: opening one in a normal browser '
                          'goes out from your real IP; open .onion addresses only in Tor Browser.', '']
-    L.append(f'- Run: {r.get("status")}, profile {r.get("profile")}, network {r.get("network")}{", exit IP " + code(r["exit_ip"]) if r.get("exit_ip") else ""}, {r.get("rounds")} round(s), '
-             f'queries {r.get("used_queries")}, {r.get("pages")} pages, {r.get("mbytes")} MB, {r.get("seconds")} s, '
-             f'{r.get("model_calls")} Qwen calls, tokens {r.get("tokens")}')
-    L.append(f'- Notes kept: {res["notes"]} (kinds {res["kinds"]}, labels {res["labels"]}); refused by the gate: {res["refused_notes"]}; '
-             f'quotes the scout rejected as not verbatim: {r.get("rejected_quotes")}; '
-             f'notes dropped because the quote did not support the claim: {r.get("unsupported_notes")}')
-    if r.get('timing'): L.append(f'- Time: Qwen {r["timing"].get("model_s")} s, waiting for the network {r["timing"].get("net_wait_s")} s, other {r["timing"].get("other_s")} s; extras {r.get("extras")}; pages cleaned {r.get("pages_cleaned")}')
+    L.append(f'- Run: {safe(r.get("status"))}, profile {safe(r.get("profile"))}, network {safe(r.get("network"))}{", exit IP " + code(r["exit_ip"]) if r.get("exit_ip") else ""}, {safe(r.get("rounds"))} round(s), '
+             f'queries {safe(r.get("used_queries"))}, {safe(r.get("pages"))} pages, {safe(r.get("mbytes"))} MB, {safe(r.get("seconds"))} s, '
+             f'{safe(r.get("model_calls"))} Qwen calls, tokens {safe(r.get("tokens"))}')
+    L.append(f'- Notes kept: {res["notes"]} (kinds {safe(res["kinds"])}, labels {safe(res["labels"])}); refused by the gate: {res["refused_notes"]}; '
+             f'quotes the scout rejected as not verbatim: {safe(r.get("rejected_quotes"))}; '
+             f'notes dropped because the quote did not support the claim: {safe(r.get("unsupported_notes"))}')
+    if isinstance(r.get('timing'), dict):
+        tm = r['timing']
+        L.append(f'- Time: Qwen {safe(tm.get("model_s"))} s, waiting for the network {safe(tm.get("net_wait_s"))} s, other {safe(tm.get("other_s"))} s; extras {safe(r.get("extras"))}; pages cleaned {safe(r.get("pages_cleaned"))}')
     if res.get('stale_pages'): L.append(f'- Stale pages (>{STALE_YEARS}y old): {len(res["stale_pages"])}')
     if res['notes']: L.append(f'- Facts confirmed by 2+ sites: {res["multi_source_notes"]} of {res["notes"]} notes (the rest are single-source)')
     if res.get('contradictions'): L.append(f'- Possible contradictions: {len(res["contradictions"])} pair(s) (see below)')
     if res['report_check']: L.append(f'- Report check: {len(res["report_check"])} sentence(s) to look at (see below)')
-    if r.get('engine_errors') or r.get('blocked_hosts'): L.append(f'- Engine errors: {r.get("engine_errors")}; blocked sites: {r.get("blocked_hosts")}')
-    if res['unexpected']: L.append(f'- Unexpected files (refused): {res["unexpected"]}')
-    L += ['', '## Sources', ''] + [f'- {code(h)} [{res["source_tags"].get(h, "unknown")}]: {c} note(s)' for h, c in res['sites'].items()]
-    if res['refused']: L += ['', '## Refused', ''] + [f'- {x["file"]}{":" + str(x["line"]) if "line" in x else ""}: {x["why"]}' for x in res['refused'][:100]]
+    if r.get('engine_errors') or r.get('blocked_hosts'): L.append(f'- Engine errors: {safe(r.get("engine_errors"))}; blocked sites: {safe(r.get("blocked_hosts"))}')
+    if res['unexpected']: L.append(f'- Unexpected files (refused): {safe(res["unexpected"])}')
+    L += ['', '## Sources', ''] + [f'- {code(h)} [{safe(res["source_tags"].get(h, "unknown"))}]: {c} note(s)' for h, c in res['sites'].items()]
+    if res['refused']: L += ['', '## Refused', ''] + [f'- {safe(x["file"])}{":" + str(x["line"]) if "line" in x else ""}: {safe(x["why"])}' for x in res['refused'][:100]]
     cb = res['confirmed_by']
     stale = res.get('stale_pages') or {}
     def conf(n): return f' ✓ also {len(cb[f"n{n["id"]}"])} other site(s)' if cb.get(f'n{n["id"]}') else ' (single source)'
-    def old(n): return f' [old: {stale[n["url"]]}]' if n['url'] in stale else ''
+    def old(n): return f' [old: {safe(stale[n["url"]])}]' if n['url'] in stale else ''
     def tr(n): return f'\n  *(EN translation: {safe(n["translation"])})*' if n.get('translation') else ''
-    L += ['', '## Notes', ''] + [f'- **n{n["id"]}** ({n["kind"]}{", " + n["label"] if n["label"] else ""}; {res["source_tags"].get(urlsplit(n["url"]).hostname, "unknown")}{conf(n)}{old(n)}) {safe(n["claim"])}\n  > {safe(n["quote"][:400])}{tr(n)}\n  — {code(n["url"])}' for n in notes]
+    L += ['', '## Notes', ''] + [f'- **n{n["id"]}** ({safe(n["kind"])}{", " + safe(n["label"]) if n["label"] else ""}; {safe(res["source_tags"].get(urlsplit(n["url"]).hostname, "unknown"))}{conf(n)}{old(n)}) {safe(n["claim"])}\n  > {safe(n["quote"][:400])}{tr(n)}\n  — {code(n["url"])}' for n in notes]
     if res.get('contradictions'):
         L += ['', '## Possible contradictions (check both sides)', ''] + [
-            f'- {", ".join(c["notes"])} ({", ".join(code(s) for s in c["sites"])}): {safe(c["claims"][0])} **vs** {safe(c["claims"][1])}'
+            f'- {", ".join(safe(x) for x in c["notes"])} ({", ".join(code(s) for s in c["sites"])}): {safe(c["claims"][0])} **vs** {safe(c["claims"][1])}'
             for c in res['contradictions'][:20]]
     if res['report_check']:
-        L += ['', '## Report check (sentences to look at)', ''] + [f'- {x["why"]}{": " + ", ".join(safe(t) for t in x.get("terms", [])) if x.get("terms") else ""} — {safe(x["sentence"])}' for x in res['report_check'][:50]]
+        L += ['', '## Report check (sentences to look at)', ''] + [f'- {safe(x["why"])}{": " + ", ".join(safe(t) for t in x.get("terms", [])) if x.get("terms") else ""} — {safe(x["sentence"])}' for x in res['report_check'][:50]]
     L += ['', '## Scout report (citations checked)', '', safe_report(report)]
     return '\n'.join(L) + '\n'
 

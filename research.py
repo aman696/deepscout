@@ -9,7 +9,7 @@ Every scout VM is created for one run and destroyed afterwards (unless --keep). 
 they pass gate.py before anything else sees them. Qwen must already be running (qwen --no-web); this tool never starts
 or stops it.
 """
-import argparse, hashlib, importlib.util, json, os, re, shutil, signal, socket, subprocess as sp, sys, time
+import argparse, hashlib, importlib.util, json, os, re, shlex, shutil, signal, socket, subprocess as sp, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -20,6 +20,12 @@ JOBS = Path(os.environ.get('CACHY_RESEARCH_JOBS', '/mnt/shared/AI/vm/cachy-resea
 BASE = os.environ.get('CACHY_RESEARCH_BASE', 'base-20261216-node')
 PI = 'pi-0.73.1'
 NAME_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,15}')
+MODEL_RE = re.compile(r'[A-Za-z0-9._-]{1,80}')
+
+
+def check_name(name):
+    if not NAME_RE.fullmatch(str(name)): raise ResearchError('NAME must match [a-z0-9][a-z0-9-]{0,15}')
+    return name
 SCOUT_FILES = ['scout.py', 'agent_scout.py', 'engines.py', 'minidom.py', 'blocklist.txt', 'extras.py']
 DEPS = Path(os.environ.get('DEEPSCOUT_DEPS', '/mnt/shared/AI/vm/deepscout-deps'))   # big files on the shared drive
 DEPS_LOCK = HERE / 'deps' / 'deps.lock'                                            # their hashes, on the Linux disk
@@ -88,7 +94,8 @@ def searxng(action):
 
 # ---------------------------------------------------------------- run
 def run(a):
-    if not NAME_RE.fullmatch(a.name): raise ResearchError('NAME must match [a-z0-9][a-z0-9-]{0,15}')
+    check_name(a.name)
+    if getattr(a, 'model', None) and not MODEL_RE.fullmatch(a.model): raise ResearchError('--model must match [A-Za-z0-9._-]{1,80}')
     if a.net not in ('tor', 'internet'): raise ResearchError('--net must be tor or internet')
     if not qwen_up(): raise ResearchError('Qwen is not running on 127.0.0.1:8095: start it with `qwen --no-web` first')
     job = JOBS / a.name
@@ -126,7 +133,7 @@ def run(a):
         step('start', sess, timeout=300)
         minutes = {'plain': 15, 'short': 25, 'deep': 45}[a.profile]
         py_cmd = (('DEEPSCOUT_MODEL_DIR=/opt/bge-m3-int8/bge-m3 ' if use_bge else '')
-                  + (f'SCOUT_MODEL={a.model} ' if getattr(a, 'model', None) else '')
+                  + (f'SCOUT_MODEL={shlex.quote(a.model)} ' if getattr(a, 'model', None) else '')
                   + 'python3 /workspace/import/scout/scout.py /workspace/import/scout/job.json /workspace/out')
         r = cachy('exec', '--timeout', str(minutes * 60 + 600), sess, '--', py_cmd, timeout=minutes * 60 + 900, check=False)
         (job / 'scout.log').write_text(r.stdout[-200000:] + r.stderr[-20000:])
@@ -142,7 +149,7 @@ def run(a):
         if state(sess) not in (None, 'stopped'): print(f'cachy-research: WARNING {sess} is still {state(sess)}; stop it by hand', file=sys.stderr)
         for sg in (signal.SIGTERM, signal.SIGHUP): signal.signal(sg, _stop_on_signal)
         signal.signal(signal.SIGINT, signal.default_int_handler)
-    res = G.gate(job / 'export' / 'out', job / 'clean')
+    res = G.gate(job / 'export' / 'out', job / 'clean', require_snapshots=not getattr(a, 'no_export_snapshots', False))
     res['wall_s'] = round(time.monotonic() - t0, 1)
     (job / 'gate.json').write_text(json.dumps(res, indent=1))
     print(f'{a.name}: gate {"OK" if res["ok"] else "PROBLEMS"}; {res["notes"]} verified note(s) from {len(res["sites"])} site(s); '
@@ -151,6 +158,7 @@ def run(a):
 
 
 def approve(a):
+    check_name(a.name)
     job = JOBS / a.name; g = json.loads((job / 'gate.json').read_text())
     clean = job / 'clean'
     now = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(clean.iterdir())}
@@ -164,6 +172,7 @@ def approve(a):
 
 
 def build(a):
+    check_name(a.name)
     job = JOBS / a.name; appr = job / 'approved'
     if not (appr / 'APPROVED.json').exists(): raise ResearchError(f'{a.name} is not approved (cachy-research approve {a.name})')
     rec = json.loads((appr / 'APPROVED.json').read_text())['files']
@@ -179,12 +188,14 @@ def build(a):
 
 
 def show(a):
-    """Print gate.md with ANSI colors when stdout is a TTY (plain text otherwise)."""
+    """Print gate.md with ANSI colors when stdout is a TTY (plain text otherwise). Strips control chars from file content."""
+    check_name(a.name)
     p = JOBS / a.name / 'gate.md'
     if not p.is_file(): raise ResearchError(f'{p} not found')
     color = sys.stdout.isatty() and not os.environ.get('NO_COLOR')
     def c(code, s): return f'\033[{code}m{s}\033[0m' if color else s
-    for line in p.read_text('utf-8', 'replace').splitlines():
+    for raw_line in p.read_text('utf-8', 'replace').splitlines():
+        line = G.CTRL.sub('', raw_line)
         if line.startswith('# '): print(c('1;32' if '— OK' in line else '1;31', line))
         elif line.startswith('## '): print(c('1;36', line))
         elif line.startswith('> '): print(c('33', line))

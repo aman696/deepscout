@@ -935,7 +935,7 @@ class Scout:
         jl('dossier.jsonl', self.notes)
         jl('searches.jsonl', self.searches)
         jl('pages.jsonl', [{k: v for k, v in p.items() if k != 'norm'} for p in self.pages.values()])
-        if self.job.get('export_snapshots'):
+        if self.job.get('export_snapshots', True):
             def _snap_text(url):
                 row = self.db.execute('SELECT body FROM pages WHERE url = ?', (url,)).fetchone()
                 return row[0] if row else '\n'.join(self.page_chunks.get(url, []))
