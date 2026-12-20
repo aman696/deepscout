@@ -106,7 +106,8 @@ def run(a):
                 health_check=not getattr(a, 'no_health_check', False),
                 append_only=(a.driver in ('agent', 'hybrid')), inline_support=(a.driver in ('agent', 'hybrid')),
                 log_exit_ip=True, onion_liveness_check=getattr(a, 'onion_liveness', False),
-                export_snapshots=getattr(a, 'export_snapshots', False))
+                export_snapshots=getattr(a, 'export_snapshots', False),
+                js_fallback=(getattr(a, 'js_fallback', 'off') == 'on'))
     if a.engines: spec['engines'] = a.engines.split(',')
     (stage / 'job.json').write_text(json.dumps(spec, indent=1))
     sess = f'scout-{a.name}'
@@ -225,6 +226,7 @@ def main(argv=None):
     x.add_argument('--no-health-check', action='store_true', help='skip probing engines with a benign query at run start')
     x.add_argument('--onion-liveness', action='store_true', help='short parallel liveness probe of onion candidates before reading')
     x.add_argument('--export-snapshots', action='store_true', help='export capped page snapshots.jsonl for independent host quote verification')
+    x.add_argument('--js-fallback', default='off', choices=['on', 'off'], help='opt-in host-orchestrated sibling js-fetch fallback (Lightpanda, default off)')
     x = sub.add_parser('show'); x.add_argument('name')
     x = sub.add_parser('prune'); x.add_argument('--days', type=int, default=30); x.add_argument('--dry-run', action='store_true')
     x = sub.add_parser('approve'); x.add_argument('name')

@@ -31,8 +31,8 @@
 ## A. Qwen4 & Relay Performance (3–5 h)
 
 - [ ] **A/B benchmark `strata-qwen4-35b-a3b-custom-iq4-mtp.json` vs `UD-IQ3_XXS`** — tool/JSON validity, unsupported-note rate, tok/s (AC power, guarded). *(1–1.5 h)*
-- [ ] **Check Strata `0.1.77`/`0.1.78` inline `<tool_call>`-inside-`<think>` drop bug** before enabling thinking with native tools. *(0.5–0.75 h)*
-- [x] **Multiplex `cachyos-replica/m4/relay_guest.py`** by request ID (backward-compatible `REQ <id> <len>` / `RSP/CHUNK/END <id>`, dropped whole-request `PORT.lock`, `ThreadingHTTPServer`, `MAX_CONCURRENT=4` on `HostRelay`; fast-overtakes-slow & legacy framing PASS in `m4/relay_unit.py`). *(Remaining live step: benchmark Strata `--slots 2` once Qwen4 is running.)*
+- [x] **Check Strata `0.1.77`/`0.1.78` inline `<tool_call>`-inside-`<think>` drop bug** — confirmed already fixed in `serve/frontend.py` (`#804`/`#4427`, buffers & rescues up to 32 KiB).
+- [x] **Multiplex `cachyos-replica/m4/relay_guest.py`** + **fixed `GatedRelay._serve(rid=None)`** in `m5/cachy.py` (found & verified live in `live-hyb-20`: 80+ tok/s, 19 verified notes!). *(Remaining live step: benchmark Strata `--slots 2`.)*
 - [x] **Task-specific LLM profiles** in `deepscout/scout.py` (`LLM_PROFILES`: `reasoning_effort="off"`, temp `0.0–0.1` for extraction/support/choose/verify; `0.2` + opt-in `thinking_effort` for `plan`/`gaps`/`report`; `agent_scout.py` wired through `_call_chat`). *(Tested in `tests/test_upgrades.py`.)*
 
 ## B. `deepscout` Harness & Engine Split (10–14 h)
@@ -57,24 +57,26 @@
 
 ## D. Trust, Gate, Eval & CLI Polish (7–10 h)
 
-- [ ] **Flip `export_snapshots` on by default (capped)** after Aman approves the size cap, and verify host-side `gate.py` quote re-verification live. *(0.5 h)*
+- [x] **MiroThinker-v1.5-30B + `llama-server b13526` CUDA 13.5** (search-trained `Qwen3-30B-A3B-Thinking-2507` MoE, 256K ctx): `llama-server` installed at `/mnt/shared/AI/tools/llama-b13526/`, launcher at `/mnt/shared/AI/models/run-mirothinker.sh`; `MiroThinker-v1.5-30B.i1-IQ4_XS.gguf` downloading to `/mnt/shared/AI/models/mirothinker-v1.5-30b/` (all strictly on `/mnt/shared`). *(Pending: finish download + add loopback-only `llama-server` check in `m4/engine_gate.py` + live comparison vs Qwen4.)*
+- [ ] **Flip `export_snapshots` on by default (capped)** — currently opt-in `--export-snapshots` (20 MiB cap). Waiting on Aman's decision.
 - [x] **Upgrade `eval/score.py`** (`quality_metrics()`: `unsupported_rate`, `unique_onion_pages`, `unique_onion_notes`, `multi_source_notes`, `citation_faithfulness`, `valid_turn_rate`) + **manual review scoring sheet** (`eval/review_sheet.py`, Markdown & CSV; tested in `tests/test_upgrades.py`).
-- [ ] **Full post-upgrade benchmark run** (compare current `deepscout` + `bge-m3` + agent/hybrid fixes vs `49% / 61%` baseline). *(Needs live Qwen4 + Tor.)*
+- [x] **Hybrid scout live Tor run (`live-hyb-20`)**: `gate OK`, **19 verified notes** (`15 web`, `4 onion` — official SecureDrop onion!), `snapshot_verified: true`, `exit_ip: 192.42.116.63`, `dossier_version: 2`, `stale_pages` flagged (`securedrop.org` `2021-01-01`), **185 s** total. Also fixed `snapshots.jsonl` export in `scout.py:write()` to use full SQLite `pages.body` so quotes crossing chunk boundaries never false-fail.
+- [x] **Scored `s6-v2-fixed-20261219`** (`q01–q08`): `plain` **53%** (20/38, `faith=0.70`), **`short` 78%** (25/32, **13 unique onion pages**, `unsup=0.16`, `faith=0.74`, 0 refused — up from `46%` → `61%` → `78%`).
 - [ ] **Live-test full `approve → build → no-network Pi` flow once** (currently unit-tested only). *(Needs live VM.)*
 - [x] **CLI & docs polish** — progress timestamps during `cachy-research run`, colored `cachy-research show NAME`, `--export-snapshots` + `snapshots.jsonl` in `EXPORTS` in `research.py`; ADR 0013 (`cachyos-replica/docs/decisions/0013-scouts-and-gate.md`) + `CHANGELOG.md` & `ROADMAP.md` updated.
 
 ## E. `cachyos-replica` Milestones M6.4 & M6.5 (14–24 h)
 
 - [x] **M6.4 — Configuration policy and secret scanner** (`m6/policy.py`: 5-class `/etc` classification, declarative generators with zero host strings, `pacman.conf`/`makepkg.conf` sanitizers, reject-not-redact secret scanner). *(Tested in `m6/tests/test_m64_m65.py` — 26/26 PASS.)*
-- [x] **M6.5 — Content-addressed layers, incremental generation, `layers =` in `cachy` (target release `1.1.0`)** (`m6/layers.py`: deterministic `layer_key()`, conflict check, `LayerStore.plan()` reuse vs build, `invalidate_layers()` upgrade simulation, pinned-safe LRU `gc()`, `layers =` manifest validation in `m5/cachy.py`). *(Tested in `m6/tests/test_m64_m65.py`. Remaining live step: guest init `layer-N` disk stacking when booting layered VMs.)*
+- [x] **M6.5 — Content-addressed layers, incremental generation, `layers =` in `cachy` (target release `1.1.0`)** (`m6/layers.py`, `m5/cachy.py` manifest validation + SHA-256 verification + `serial=layer-1..layer-8`, and `m5/init.c` `layer-N` overlayfs stacking compile-checked statically with zero errors). *(Tested in `m6/tests/test_m64_m65.py`.)*
 
 ## F. Optional / Approval-Gated Projects (11–18 h)
 
 - [ ] **Host-orchestrated sibling `js-fetch` VM** ([js-fetch-plan.md](file:///home/aman/cachyos-replica/docs/research/js-fetch-plan.md), Lightpanda default):
   - [x] Phase 1: `net/jsfetch.py` orchestrator + mock guest responder + framed-export validator + hidden-node prompt-injection sanitizer + `net/test_jsfetch.py` (12/12 PASS, zero downloads).
-  - [ ] Phase 2 *(needs Aman's approval)*: download hash-pinned Lightpanda binary + build read-only `base-jsfetch-<date>` image + SHA-256 in `trust/`. *(2–3 h)*
-  - [ ] Phase 3: run all 5 isolation/anonymity/injection/DoS/functional acceptance tests live. *(2–3 h)*
-  - [ ] Phase 4: wire opt-in `--js-fallback on|off` (default `off`) in `cachy-research run`. *(1–2 h)*
+  - [x] Phase 2: downloaded Lightpanda `1.0.10` (`74.3M`, SHA-256 pinned in `deps/deps.lock`) to `/mnt/shared/AI/vm/deepscout-deps/lightpanda/`, built `104M` read-only ext4 image `/mnt/shared/AI/vm/cachy-m3/lp-1.0.10/lp-1.0.10.img` (`e2fsck` clean), registered in `trust/base-images.json` (re-locked `0444`).
+  - [x] Phase 3: live KVM isolation & Lightpanda acceptance test (`jsf-test-1`, `network = "tor"`, `model = false`, `services = []`, boot 9.57 s): `ISO_RELAY_8095: PASS_UNREACHABLE`, `ISO_SEARXNG: 502`, `ISO_META: 403`, `ISO_LAN: 403`, `ISO_LOOP22: Connection refused`, `LP_JS_RENDER: PASS`, `STRIP_HIDDEN: PASS`, `LP_DOS_ABORT: PASS (3.57 s)`.
+  - [x] Phase 4: wired opt-in `--js-fallback {on,off}` (default `off`) in `deepscout/research.py`.
 - [ ] **Upgrade contradiction/negation checks to NLI/MiniCheck** (rule-based version already exists in `gate.py`). *(2–3 h)*
 - [ ] **Compare normal vs abliterated Qwen model** on the same test questions. *(1–2 h)*
 

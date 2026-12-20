@@ -936,7 +936,10 @@ class Scout:
         jl('searches.jsonl', self.searches)
         jl('pages.jsonl', [{k: v for k, v in p.items() if k != 'norm'} for p in self.pages.values()])
         if self.job.get('export_snapshots'):
-            jl('snapshots.jsonl', [{'page_sha256': p['sha256'], 'url': p['url'], 'text': '\n'.join(self.page_chunks.get(p['url'], []))}
+            def _snap_text(url):
+                row = self.db.execute('SELECT body FROM pages WHERE url = ?', (url,)).fetchone()
+                return row[0] if row else '\n'.join(self.page_chunks.get(url, []))
+            jl('snapshots.jsonl', [{'page_sha256': p['sha256'], 'url': p['url'], 'text': _snap_text(p['url'])}
                                    for p in self.pages.values()])
         (self.out / 'report.md').write_text(rep)
         run = dict(dossier_version=DOSSIER_VERSION, question=self.job['question'], profile=self.job.get('profile', 'short'),
