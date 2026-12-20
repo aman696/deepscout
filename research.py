@@ -71,6 +71,19 @@ def cachy(*args, timeout=600, check=True):
     return r
 
 
+def _stop_scout(sess, wait_s=20, force_s=20):
+    """Stop a throwaway scout VM quickly; catch TimeoutExpired so --force and destroy always run."""
+    try:
+        cachy('stop', sess, timeout=wait_s, check=False)
+    except sp.TimeoutExpired:
+        pass
+    if state(sess) not in (None, 'stopped'):
+        try:
+            cachy('stop', sess, '--force', timeout=force_s, check=False)
+        except sp.TimeoutExpired:
+            pass
+
+
 def state(name):
     r = cachy('status', name, '--json', check=False)
     try: return json.loads(r.stdout).get('state')
@@ -167,9 +180,7 @@ def _cachy_js_runner(JF, job_dir):
             }).encode('utf-8')
         finally:
             if state(sess) not in (None, 'stopped'):
-                cachy('stop', sess, timeout=60, check=False)
-                if state(sess) not in (None, 'stopped'):
-                    cachy('stop', sess, '--force', timeout=30, check=False)
+                _stop_scout(sess, wait_s=20, force_s=20)
             cachy('destroy', sess, '--yes', check=False)
     return run_one
 
@@ -274,8 +285,7 @@ def run(a):
     finally:
         for sg in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT): signal.signal(sg, signal.SIG_IGN)   # cleanup is not interruptible
         if state(sess) not in (None, 'stopped'):
-            cachy('stop', sess, timeout=300, check=False)
-            if state(sess) not in (None, 'stopped'): cachy('stop', sess, '--force', timeout=120, check=False)
+            _stop_scout(sess, wait_s=20, force_s=20)
         if not a.keep: cachy('destroy', sess, '--yes', check=False)
         if state(sess) not in (None, 'stopped'): print(f'cachy-research: WARNING {sess} is still {state(sess)}; stop it by hand', file=sys.stderr)
         for sg in (signal.SIGTERM, signal.SIGHUP): signal.signal(sg, _stop_on_signal)
