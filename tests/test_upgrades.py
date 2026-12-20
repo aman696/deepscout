@@ -147,9 +147,14 @@ with tempfile.TemporaryDirectory() as td:
     ed = G.gate(empty_dir, td / 'empty_clean')
     check('security: gate refuses empty export directory', not ed['ok'], ed)
 
-    bidi_s = G.safe('hi \u202ereverse\u009b http://198.51.100.7/x')
-    check('security: safe() strips bidi/C1 controls and defangs bare URLs',
-          '\u202e' not in bidi_s and '\u009b' not in bidi_s and 'http://198.51.100.7' not in bidi_s, repr(bidi_s))
+    bidi_s = G.safe('hi \u202ereverse\u009b\u200f http://198.51.100.7/x www.example.com')
+    check('security: safe() strips bidi/C1/RLM controls and defangs bare URLs & www.',
+          '\u202e' not in bidi_s and '\u009b' not in bidi_s and '\u200f' not in bidi_s and 'http://198.51.100.7' not in bidi_s and 'www.example.com' not in bidi_s, repr(bidi_s))
+    rep_s = G.safe_report('See http://198.51.100.7/a and www.example.com \u200f')
+    check('security: safe_report() defangs bare URLs/www. and strips RLM',
+          'http://198.51.100.7' not in rep_s and 'www.example.com' not in rep_s and '\u200f' not in rep_s, repr(rep_s))
+    check('i18n: Arabic/Persian notes with U+200E/U+200F pass text_problem()',
+          G.text_problem('موقع\u200f اخبار\u200e آمن') is None)
 
     import types
     trav_ok = True

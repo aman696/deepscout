@@ -195,7 +195,7 @@ def show(a):
     color = sys.stdout.isatty() and not os.environ.get('NO_COLOR')
     def c(code, s): return f'\033[{code}m{s}\033[0m' if color else s
     for raw_line in p.read_text('utf-8', 'replace').splitlines():
-        line = G.CTRL.sub('', raw_line)
+        line = G.RENDER_CTRL.sub('', raw_line)
         if line.startswith('# '): print(c('1;32' if '— OK' in line else '1;31', line))
         elif line.startswith('## '): print(c('1;36', line))
         elif line.startswith('> '): print(c('33', line))

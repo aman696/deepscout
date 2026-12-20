@@ -12,7 +12,9 @@ from urllib.parse import urlsplit
 
 FILES = {'dossier.jsonl': 5 * 2**20, 'searches.jsonl': 10 * 2**20, 'pages.jsonl': 5 * 2**20, 'report.md': 512 * 2**10,
          'run.json': 2**20, 'transcript.jsonl': 40 * 2**20, 'snapshots.jsonl': 20 * 2**20}
-CTRL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]')
+CTRL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]')
+# Strip LRM/RLM (U+200E/U+200F) at render time only: they occur normally in Arabic/Hebrew/Persian web text.
+RENDER_CTRL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]')
 B64 = re.compile(r'[A-Za-z0-9+/=_-]{200,}')
 MAGIC = re.compile(r'\x7fELF|This program cannot be run in DOS mode|^#!\s*/|PK\x03\x04|%PDF-')
 SECRETS = [('private key', re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----')), ('AWS key', re.compile(r'\bAKIA[0-9A-Z]{16}\b')),
@@ -275,24 +277,29 @@ def gate(raw, out=None, require_snapshots=True):
     return res
 
 
+def _defang_urls(t):
+    t = re.sub(r'\b(https?)://', r'\1\\://', t, flags=re.I)
+    return re.sub(r'\bwww\.', r'www\\.', t, flags=re.I)
+
+
 def safe(t):
     """Text from the web or untrusted VM, made inert for Markdown viewers and terminals: strips C0/C1/bidi controls,
-    escapes images/HTML/link syntax, and breaks bare http(s):// autolinks (clicking goes out from your real IP)."""
-    t = CTRL.sub('', str(t)).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    escapes images/HTML/link syntax, and breaks bare http(s):// and www. autolinks (clicking goes out from your real IP)."""
+    t = RENDER_CTRL.sub('', str(t)).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
     t = re.sub(r'([!\[\]()`*_|])', r'\\\1', t)
-    return re.sub(r'\b(https?)://', r'\1\\://', t, flags=re.I)
+    return _defang_urls(t)
 
 
 def safe_report(text):
-    """Qwen's Markdown report keeps headings, lists and bold; control chars, images, HTML and links are made inert."""
-    t = CTRL.sub('', str(text)).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    """Qwen's Markdown report keeps headings, lists and bold; control chars, images, HTML, links and bare URLs are made inert."""
+    t = RENDER_CTRL.sub('', str(text)).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
     t = t.replace('![', '!\\[')
     t = re.sub(r'\]\(', '\\](', t)                     # [text](url) no longer forms a link
     t = re.sub(r'^\s*\[[^\]]+\]:\s*\S+', lambda m: '\\' + m.group(0).lstrip(), t, flags=re.M)   # reference-style link definitions
-    return t
+    return _defang_urls(t)
 
 
-def code(t): return '`' + CTRL.sub('', str(t)).replace('`', "'") + '`'
+def code(t): return '`' + RENDER_CTRL.sub('', str(t)).replace('`', "'") + '`'
 
 
 def render(res, notes, report):
