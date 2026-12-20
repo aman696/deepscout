@@ -11,3 +11,4 @@ jobs:
         with:
           python-version: '3.14'
       - run: python3 -I -B tests/test_search.py
+      - run: python3 -I -B tests/test_upgrades.py

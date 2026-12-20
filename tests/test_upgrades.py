@@ -147,6 +147,10 @@ with tempfile.TemporaryDirectory() as td:
     ed = G.gate(empty_dir, td / 'empty_clean')
     check('security: gate refuses empty export directory', not ed['ok'], ed)
 
+    bidi_s = G.safe('hi \u202ereverse\u009b http://198.51.100.7/x')
+    check('security: safe() strips bidi/C1 controls and defangs bare URLs',
+          '\u202e' not in bidi_s and '\u009b' not in bidi_s and 'http://198.51.100.7' not in bidi_s, repr(bidi_s))
+
     import types
     trav_ok = True
     for fn in (R.approve, R.build, R.show):

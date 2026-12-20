@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 FILES = {'dossier.jsonl': 5 * 2**20, 'searches.jsonl': 10 * 2**20, 'pages.jsonl': 5 * 2**20, 'report.md': 512 * 2**10,
          'run.json': 2**20, 'transcript.jsonl': 40 * 2**20, 'snapshots.jsonl': 20 * 2**20}
-CTRL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
+CTRL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]')
 B64 = re.compile(r'[A-Za-z0-9+/=_-]{200,}')
 MAGIC = re.compile(r'\x7fELF|This program cannot be run in DOS mode|^#!\s*/|PK\x03\x04|%PDF-')
 SECRETS = [('private key', re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----')), ('AWS key', re.compile(r'\bAKIA[0-9A-Z]{16}\b')),
@@ -223,6 +223,9 @@ def gate(raw, out=None, require_snapshots=True):
                 res['refused'].append(dict(file='run.json', why='not a JSON object')); res['ok'] = False
         except ValueError:
             res['refused'].append(dict(file='run.json', why='not JSON')); res['ok'] = False
+    if isinstance(run.get('notes'), int) and not isinstance(run.get('notes'), bool) and run['notes'] > 0 and not notes:
+        res['refused'].append(dict(file='dossier.jsonl', why='run.json claims notes > 0 but no valid notes remain'))
+        res['ok'] = False
     if require_snapshots and not has_snapshots:
         res['refused'].append(dict(file='snapshots.jsonl', why='missing required file'))
         res['ok'] = False
@@ -273,10 +276,11 @@ def gate(raw, out=None, require_snapshots=True):
 
 
 def safe(t):
-    """Text from the web or untrusted VM, made inert for Markdown viewers and terminals: strips control characters
-    and escapes images, HTML, autolinks and link syntax (a remote image would reveal the host's real IP)."""
+    """Text from the web or untrusted VM, made inert for Markdown viewers and terminals: strips C0/C1/bidi controls,
+    escapes images/HTML/link syntax, and breaks bare http(s):// autolinks (clicking goes out from your real IP)."""
     t = CTRL.sub('', str(t)).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
-    return re.sub(r'([!\[\]()`*_|])', r'\\\1', t)
+    t = re.sub(r'([!\[\]()`*_|])', r'\\\1', t)
+    return re.sub(r'\b(https?)://', r'\1\\://', t, flags=re.I)
 
 
 def safe_report(text):
