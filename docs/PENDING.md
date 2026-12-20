@@ -1,0 +1,109 @@
+# Pending Work Inventory (`deepscout` + `cachyos-replica` + Local Qwen4)
+
+**Written:** 2026-12-20  
+**Sources consolidated & verified against HEAD:**
+- `deepscout` (`b18714c`): [upgrade-roadmap.md](file:///home/aman/deepscout/docs/upgrade-roadmap.md), [search-todo.md](file:///home/aman/deepscout/docs/search-todo.md), [search-v2-plan.md](file:///home/aman/deepscout/docs/search-v2-plan.md)
+- `cachyos-replica` (`0ca2f71`): [ROADMAP.md](file:///home/aman/cachyos-replica/ROADMAP.md), [js-fetch-plan.md](file:///home/aman/cachyos-replica/docs/research/js-fetch-plan.md)
+
+> [!NOTE]
+> Several `[ ]` boxes in [upgrade-roadmap.md](file:///home/aman/deepscout/docs/upgrade-roadmap.md) and [search-todo.md](file:///home/aman/deepscout/docs/search-todo.md) are **already done** in git history and are excluded from the pending estimates below (listed at the end under [Already Done (Excluded from Estimates)](#already-done-excluded-from-estimates)).
+
+---
+
+## Time Summary
+
+| Scope | Estimated Time | Rough Calendar |
+|---|---|---|
+| **A. Qwen4 & Relay Performance** | 3–5 h | ~0.5 day |
+| **B. `deepscout` Harness & Engine Split** | 10–14 h | ~1.5–2 days |
+| **C. Search Quality, Reading & Privacy** | 8–11 h | ~1–1.5 days |
+| **D. Trust, Gate, Eval & CLI Polish** *(excl. NLI)* | 7–10 h | ~1–1.5 days |
+| **Subtotal — Core Harness & Eval (A–D)** | **28–40 h** | **~3.5–5 focused days** |
+| **E. `cachyos-replica` M6.4 & M6.5 (`1.1.0`)** | 14–24 h | ~2–3 days |
+| **Subtotal — Core + M6.4/M6.5 (A–E)** | **42–64 h** | **~5.5–8 focused days** |
+| **F. Optional (`js-fetch` VM, NLI/MiniCheck, abliterated A/B)** | 11–18 h | ~1.5–2.5 days |
+| **Status as of 2026-12-20** | **All offline/host-testable work complete (777 checks PASS); only live VM/Qwen4/Tor runs & Aman's inputs remain.** | |
+
+*Estimates include implementation, unit/live tests, and benchmark wall-clock time. Multi-run benchmarks (S6/deep/Qwen A/B) are mostly waiting on Qwen4 and Tor.*
+
+---
+
+## A. Qwen4 & Relay Performance (3–5 h)
+
+- [ ] **A/B benchmark `strata-qwen4-35b-a3b-custom-iq4-mtp.json` vs `UD-IQ3_XXS`** — tool/JSON validity, unsupported-note rate, tok/s (AC power, guarded). *(1–1.5 h)*
+- [ ] **Check Strata `0.1.77`/`0.1.78` inline `<tool_call>`-inside-`<think>` drop bug** before enabling thinking with native tools. *(0.5–0.75 h)*
+- [x] **Multiplex `cachyos-replica/m4/relay_guest.py`** by request ID (backward-compatible `REQ <id> <len>` / `RSP/CHUNK/END <id>`, dropped whole-request `PORT.lock`, `ThreadingHTTPServer`, `MAX_CONCURRENT=4` on `HostRelay`; fast-overtakes-slow & legacy framing PASS in `m4/relay_unit.py`). *(Remaining live step: benchmark Strata `--slots 2` once Qwen4 is running.)*
+- [x] **Task-specific LLM profiles** in `deepscout/scout.py` (`LLM_PROFILES`: `reasoning_effort="off"`, temp `0.0–0.1` for extraction/support/choose/verify; `0.2` + opt-in `thinking_effort` for `plan`/`gaps`/`report`; `agent_scout.py` wired through `_call_chat`). *(Tested in `tests/test_upgrades.py`.)*
+
+## B. `deepscout` Harness & Engine Split (10–14 h)
+
+- [ ] **Investigate why earlier agent reruns saved 0 onion notes** — live Tor diagnostic with `bge-m3`, `append_only`, and `inline_support`. *(1–1.5 h)*
+- [x] **Hybrid scout driver** (`HybridScout` in `deepscout/agent_scout.py`: script breadth → agent link-following & gap-filling; `--driver hybrid` in `scout.py` & `research.py`; tested in `tests/test_upgrades.py`). Also fixed `status_line()` note count bug when `inline_support=True` and added `valid_turn_rate` tracking. *(Live Tor check of 0-onion-note root cause still pending live VM/Tor.)*
+- [x] **Harness-neutral `deepscout/engine/` package** (`engine/tools.json`, `engine/core.py`, `engine/__init__.py`: unified JSON Schemas ordering `thought`/`evidence` first, matching `m4/relay.py`'s `'scout'` profile exactly — verified `RELAY CHECK: True None 9`; `ResearchEngine` round-trip tested; JSON-action adapter + `dossier_version=2` in `run.json` & `gate.py`).
+- [ ] **Live-test `deep` mode** (4 rounds, 60 pages). *(0.5–1 h)*
+
+## C. Search Quality, Reading & Privacy (8–11 h)
+
+- [x] **Drop plaintext clear-web `http://` fallback over Tor** in `deepscout/scout.py:load()` (fails closed to HTTPS only; relies on Wayback CDX). *(Tested in `tests/test_upgrades.py`.)*
+- [~] **Multi-phrasing query expansion + local-language queries** — added `detect_lang()` fallback (en/fa/ar/ru/zh/de/fr/es), original-language quote + EN `translation` prompt/storage in `scout.py`, `agent_scout.py`, and `gate.py` *(multi-phrasing expansion prompts already live; live non-English benchmark pending)*.
+- [x] **Long-page chunk summarization** in `deepscout/scout.py:read()` (second slice over unseen chunks when `len(text) > 1.5 * PAGE_CHARS`, tested in `tests/test_upgrades.py`).
+- [x] **Flag stale pages in `gate.md`** using `published`/`archive_date` metadata (`STALE_YEARS=2`, `stale_pages` in `gate.json`, `[old: YYYY-MM-DD]` in `gate.md`, tested in `tests/test_upgrades.py`).
+- [x] **Log exit IP (Tor/WARP) once per run** (`record_exit_ip()` in `scout.py`, enabled in `research.py`, shown in `gate.md`; tested in `tests/test_upgrades.py`).
+- [x] **Onion liveness pre-check** (`probe_onion_liveness()` in `scout.py`, opt-in `--onion-liveness` in `research.py`; tested in `tests/test_upgrades.py`).
+- [x] **Stop-list (`blocked()`) review with test phrases** (benign cybersecurity/journalism false-positive & explicit indicator checks added in `tests/test_upgrades.py`).
+- [x] **Job transcript/page-list retention cleanup** (`prune_jobs()` + `cachy-research prune --days N [--dry-run]` in `research.py`; tested in `tests/test_upgrades.py`).
+- [x] **Engine plug-in template & short guide** (`engines/TEMPLATE.md`, `engines/_template/engine.toml.example`). *(Ahmia hidden form token caching optional — needs live Tor test.)*
+- [ ] **Verify SearXNG VM uses tuned `searxng/settings.yml`** after restart and spot-check `general`/`news`/`science`/`it` live. *(15–30 min)*
+
+## D. Trust, Gate, Eval & CLI Polish (7–10 h)
+
+- [ ] **Flip `export_snapshots` on by default (capped)** after Aman approves the size cap, and verify host-side `gate.py` quote re-verification live. *(0.5 h)*
+- [x] **Upgrade `eval/score.py`** (`quality_metrics()`: `unsupported_rate`, `unique_onion_pages`, `unique_onion_notes`, `multi_source_notes`, `citation_faithfulness`, `valid_turn_rate`) + **manual review scoring sheet** (`eval/review_sheet.py`, Markdown & CSV; tested in `tests/test_upgrades.py`).
+- [ ] **Full post-upgrade benchmark run** (compare current `deepscout` + `bge-m3` + agent/hybrid fixes vs `49% / 61%` baseline). *(Needs live Qwen4 + Tor.)*
+- [ ] **Live-test full `approve → build → no-network Pi` flow once** (currently unit-tested only). *(Needs live VM.)*
+- [x] **CLI & docs polish** — progress timestamps during `cachy-research run`, colored `cachy-research show NAME`, `--export-snapshots` + `snapshots.jsonl` in `EXPORTS` in `research.py`; ADR 0013 (`cachyos-replica/docs/decisions/0013-scouts-and-gate.md`) + `CHANGELOG.md` & `ROADMAP.md` updated.
+
+## E. `cachyos-replica` Milestones M6.4 & M6.5 (14–24 h)
+
+- [x] **M6.4 — Configuration policy and secret scanner** (`m6/policy.py`: 5-class `/etc` classification, declarative generators with zero host strings, `pacman.conf`/`makepkg.conf` sanitizers, reject-not-redact secret scanner). *(Tested in `m6/tests/test_m64_m65.py` — 26/26 PASS.)*
+- [x] **M6.5 — Content-addressed layers, incremental generation, `layers =` in `cachy` (target release `1.1.0`)** (`m6/layers.py`: deterministic `layer_key()`, conflict check, `LayerStore.plan()` reuse vs build, `invalidate_layers()` upgrade simulation, pinned-safe LRU `gc()`, `layers =` manifest validation in `m5/cachy.py`). *(Tested in `m6/tests/test_m64_m65.py`. Remaining live step: guest init `layer-N` disk stacking when booting layered VMs.)*
+
+## F. Optional / Approval-Gated Projects (11–18 h)
+
+- [ ] **Host-orchestrated sibling `js-fetch` VM** ([js-fetch-plan.md](file:///home/aman/cachyos-replica/docs/research/js-fetch-plan.md), Lightpanda default):
+  - [x] Phase 1: `net/jsfetch.py` orchestrator + mock guest responder + framed-export validator + hidden-node prompt-injection sanitizer + `net/test_jsfetch.py` (12/12 PASS, zero downloads).
+  - [ ] Phase 2 *(needs Aman's approval)*: download hash-pinned Lightpanda binary + build read-only `base-jsfetch-<date>` image + SHA-256 in `trust/`. *(2–3 h)*
+  - [ ] Phase 3: run all 5 isolation/anonymity/injection/DoS/functional acceptance tests live. *(2–3 h)*
+  - [ ] Phase 4: wire opt-in `--js-fallback on|off` (default `off`) in `cachy-research run`. *(1–2 h)*
+- [ ] **Upgrade contradiction/negation checks to NLI/MiniCheck** (rule-based version already exists in `gate.py`). *(2–3 h)*
+- [ ] **Compare normal vs abliterated Qwen model** on the same test questions. *(1–2 h)*
+
+## G. Deferred / Needs Aman's Input or Approval
+
+Your direct input (not counted in engineering hours above):
+- [ ] Fill in `deepscout/blocklist.txt` (intentionally empty).
+- [ ] Review/finalize draft `deepscout/eval/answer_keys.json`.
+- [ ] Decisions / approvals:
+  - [ ] Snapshot export cap for `snapshots.jsonl` on by default
+  - [ ] Drop plaintext clear-web `http://` fallback over Tor (rely on Wayback CDX)
+  - [ ] Clear-web pages that block Tor: allow over WARP inside Tor session? *(violates ADR 0012; default is keep strict separation)*
+  - [ ] Lightpanda download for `js-fetch` Phase 2 (if you want JS fallback)
+  - [ ] Run Qwen4 `custom-iq4-mtp` vs `UD-IQ3_XXS` A/B test
+  - [ ] Long-term deferred `cachyos-replica` items: 119K-token relay benchmark retry, GPU passthrough, cloud agent credentials, foreign/AUR packages / dotfiles / allowlist network mode
+
+---
+
+## Already Done (Excluded from Estimates)
+
+Verified in git commits (`b18714c` / `1a9ac37` / `3d4e4e4` in `deepscout`; `0ca2f71` / `8811149` / `fe759b8` in `cachyos-replica`):
+- `m4/relay.py`: `TOOL_PROFILES` (`pi` default, `scout` research tools without exec) and `reasoning_effort` `off`/`xhigh` (`fe759b8`).
+- `net/netproxy.py`: per-host Tor `IsolateSOCKSAuth` circuit isolation (`fe759b8`).
+- `net/net_guest.py`: serialized `OPEN` frame send under lock (`0ca2f71`).
+- `bge-m3-int8.img`: built, registered in `trust/base-images.json`, attached by default in `research.py`, capped to top 24 (`1a9ac37`, `b18714c`).
+- `pypdfium2` 5.15.2 PDF extraction + status string fix (`3d4e4e4`, `b18714c`).
+- Live FTS5 passage index, adaptive rollover, SimHash mirror collapse, `canon_url` dedupe, domain diversity, auto `pageno=2`, RRF + tier ranking, `Onion-Location`, publication date extraction, `save_state()`, ESR 140 UA, `first_json()`, full-page `blocked()` scan (`3d4e4e4`).
+- `agent_scout.py`: append-only `observe()`, inline claim verification in `a_note()`, main-content-first `L#` links, `track` checklist, worked examples (`3d4e4e4`).
+- `gate.py`: opt-in `snapshots.jsonl` quote re-verification, mirror-aware `cross_check()`, `find_contradictions()`, negation check (`3d4e4e4`).
+- `library.py` (FTS5 over approved dossiers) and `eval/replay_bench.py` (`3d4e4e4`).
+- `engines/`: Danex, Torgol, SecureDrop directory API, Wikipedia API (disabled by default due to HTTP 429 on generic UA; covered by SearXNG over WARP), `searxng/settings.yml` tuned from WARP audit (`3d4e4e4`, `b18714c`).
+- S6 40-run Search+ re-benchmark (`plain` 49%, `short` 61%, 85 onion notes, 7 rejected quotes, 0 refused).

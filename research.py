@@ -24,7 +24,7 @@ SCOUT_FILES = ['scout.py', 'agent_scout.py', 'engines.py', 'minidom.py', 'blockl
 DEPS = Path(os.environ.get('DEEPSCOUT_DEPS', '/mnt/shared/AI/vm/deepscout-deps'))   # big files on the shared drive
 DEPS_LOCK = HERE / 'deps' / 'deps.lock'                                            # their hashes, on the Linux disk
 DEPS_MODEL = 'minilm-l6'           # bge-m3 (561 MB) is over the 64 MiB import cap per file; it needs its own disk image
-EXPORTS = ['dossier.jsonl', 'searches.jsonl', 'pages.jsonl', 'report.md', 'run.json', 'transcript.jsonl']
+EXPORTS = ['dossier.jsonl', 'searches.jsonl', 'pages.jsonl', 'report.md', 'run.json', 'transcript.jsonl', 'snapshots.jsonl']
 
 _s = importlib.util.spec_from_file_location('gate', HERE / 'gate.py'); G = importlib.util.module_from_spec(_s); _s.loader.exec_module(G)
 
@@ -104,7 +104,9 @@ def run(a):
     print(f'cachy-research: extras {extras}; reranker {reranker}', file=sys.stderr)
     spec = dict(question=a.question, profile=a.profile, driver=a.driver, network='tor' if a.net == 'tor' else 'warp',
                 health_check=not getattr(a, 'no_health_check', False),
-                append_only=(a.driver == 'agent'), inline_support=(a.driver == 'agent'))
+                append_only=(a.driver in ('agent', 'hybrid')), inline_support=(a.driver in ('agent', 'hybrid')),
+                log_exit_ip=True, onion_liveness_check=getattr(a, 'onion_liveness', False),
+                export_snapshots=getattr(a, 'export_snapshots', False))
     if a.engines: spec['engines'] = a.engines.split(',')
     (stage / 'job.json').write_text(json.dumps(spec, indent=1))
     sess = f'scout-{a.name}'
@@ -115,6 +117,7 @@ def run(a):
                         f'storage = "1G"\nnetwork = "{a.net}"\nservices = ["searxng"]\n{env_block}')
     t0 = time.monotonic(); log = []
     def step(*x, **k):
+        print(f'cachy-research [{round(time.monotonic() - t0, 1)}s]: {" ".join(x[:2])}', file=sys.stderr, flush=True)
         r = cachy(*x, **k); log.append(' '.join(x[:2])); return r
     try:
         step('create', str(manifest))
@@ -172,6 +175,37 @@ def build(a):
           f'  CACHY_HOME={HOME} bin/cachy-dev start {sess} --attach   then run pi-agent inside')
 
 
+def show(a):
+    """Print gate.md with ANSI colors when stdout is a TTY (plain text otherwise)."""
+    p = JOBS / a.name / 'gate.md'
+    if not p.is_file(): raise ResearchError(f'{p} not found')
+    color = sys.stdout.isatty() and not os.environ.get('NO_COLOR')
+    def c(code, s): return f'\033[{code}m{s}\033[0m' if color else s
+    for line in p.read_text('utf-8', 'replace').splitlines():
+        if line.startswith('# '): print(c('1;32' if '— OK' in line else '1;31', line))
+        elif line.startswith('## '): print(c('1;36', line))
+        elif line.startswith('> '): print(c('33', line))
+        elif '[old:' in line or 'not in the cited notes' in line or 'negation' in line: print(c('33', line))
+        elif line.startswith('- **n'): print(c('1', line))
+        else: print(line)
+
+
+def prune_jobs(days, root=None, dry_run=False):
+    """Delete old unapproved raw exports/transcripts (and page lists) older than `days` days."""
+    base = Path(root or JOBS)
+    if not base.is_dir(): return []
+    cutoff = time.time() - days * 86400
+    removed = []
+    for job in sorted(base.iterdir()):
+        if not job.is_dir(): continue
+        for rel in ('export/out/transcript.jsonl', 'export/out/searches.jsonl', 'export/out/pages.jsonl', 'scout.log'):
+            f = job / rel
+            if f.is_file() and f.stat().st_mtime < cutoff:
+                removed.append(str(f))
+                if not dry_run: f.unlink()
+    return removed
+
+
 def _stop_on_signal(signum, frame):
     # A plain `kill` (SIGTERM) or a closed terminal (SIGHUP) must still run the cleanup in run(): stop and destroy the
     # scout VM. Python's default for these signals exits at once and would leave a networked VM running.
@@ -185,16 +219,24 @@ def main(argv=None):
     x = sub.add_parser('searxng'); x.add_argument('action', choices=['start', 'stop', 'status'])
     x = sub.add_parser('run'); x.add_argument('name'); x.add_argument('question'); x.add_argument('--net', default='tor')
     x.add_argument('--profile', default='short', choices=['plain', 'short', 'deep']); x.add_argument('--engines'); x.add_argument('--keep', action='store_true')
-    x.add_argument('--driver', default='script', choices=['script', 'agent'], help='script: the program plans each step; agent: Qwen chooses each action')
+    x.add_argument('--driver', default='script', choices=['script', 'agent', 'hybrid'], help='script: program plans; agent: Qwen plans; hybrid: script breadth -> agent depth')
     x.add_argument('--extras', default='on', choices=['on', 'off'], help='page cleaner + reranker (hash-checked, from DEEPSCOUT_DEPS)')
     x.add_argument('--reranker', default='bge-m3', choices=['bge-m3', 'minilm-l6'], help='reranker model (bge-m3 via ro disk image, or minilm-l6 imported)')
     x.add_argument('--no-health-check', action='store_true', help='skip probing engines with a benign query at run start')
+    x.add_argument('--onion-liveness', action='store_true', help='short parallel liveness probe of onion candidates before reading')
+    x.add_argument('--export-snapshots', action='store_true', help='export capped page snapshots.jsonl for independent host quote verification')
+    x = sub.add_parser('show'); x.add_argument('name')
+    x = sub.add_parser('prune'); x.add_argument('--days', type=int, default=30); x.add_argument('--dry-run', action='store_true')
     x = sub.add_parser('approve'); x.add_argument('name')
     x = sub.add_parser('build'); x.add_argument('name')
     a = p.parse_args(argv)
     try:
         if a.cmd == 'searxng': searxng(a.action)
         elif a.cmd == 'run': run(a)
+        elif a.cmd == 'show': show(a)
+        elif a.cmd == 'prune':
+            rem = prune_jobs(a.days, dry_run=a.dry_run)
+            print(f'{"would remove" if a.dry_run else "removed"} {len(rem)} file(s) older than {a.days} day(s)')
         elif a.cmd == 'approve': approve(a)
         elif a.cmd == 'build': build(a)
     except ResearchError as e:

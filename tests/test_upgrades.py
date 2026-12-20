@@ -1,0 +1,210 @@
+"""Unit tests for the 2026-12-20 deepscout upgrades (LLM profiles, fail-closed Tor HTTP,
+lang detection, exit IP, onion liveness, stale pages, HybridScout, engine/ package, eval tools, prune, stop-list)."""
+import hashlib, importlib.util, json, os, sys, tempfile, time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import agent_scout as A       # noqa: E402
+import engine as ENG          # noqa: E402
+import engines as E           # noqa: E402
+import gate as G              # noqa: E402
+import research as R          # noqa: E402
+import scout as S             # noqa: E402
+from eval import review_sheet as RS   # noqa: E402
+from eval import score as SC          # noqa: E402
+
+ok_all = True
+def check(name, cond, detail=''):
+    global ok_all
+    ok_all &= bool(cond)
+    print(('PASS ' if cond else 'FAIL ') + name + (f' ({detail})' if not cond and detail else ''))
+
+
+class FakeExtras:
+    trafilatura = None; rr = None; pdf = None; status = {'extras': 'fake'}
+
+
+class FakeEngine:
+    def __init__(self, name, kind, hits):
+        self.name, self.kind, self.cfg = name, kind, {'supports_params': []}
+        self._hits = hits
+    def usable(self, net):
+        return self.kind == 'web' or net == 'tor'
+    def search(self, fetch, q, params=None):
+        return list(self._hits)
+
+
+with tempfile.TemporaryDirectory() as td:
+    td = Path(td)
+
+    # 1. LLM profiles
+    s = S.Scout({'question': 'test', 'network': 'tor'}, td / 's1', engines={}, extras=FakeExtras())
+    check('llm: summarize uses temp<=0.1 and reasoning off', s.llm_profile('summarize') == (0.1, 'off'))
+    check('llm: support uses temp=0.0 and reasoning off', s.llm_profile('support') == (0.0, 'off'))
+    s2 = S.Scout({'question': 'test', 'network': 'tor', 'thinking_effort': 'medium'}, td / 's2', engines={}, extras=FakeExtras())
+    check('llm: plan honors opt-in thinking_effort', s2.llm_profile('plan') == (0.2, 'medium'))
+    check('llm: summarize stays off even with thinking_effort', s2.llm_profile('summarize') == (0.1, 'off'))
+
+    # 2. Language detection
+    check('lang: English detected', S.detect_lang('The organization says that this guide is for readers with privacy needs and explains how they can verify sources from official pages safely.') == 'en')
+    check('lang: Persian detected', S.detect_lang('سازمان‌های خبری برای ارتباط امن با منابع از این ابزار استفاده می‌کنند ' * 3) == 'fa')
+    check('lang: Russian detected', S.detect_lang('Организация использует защищённые каналы связи для журналистов ' * 3) == 'ru')
+    check('lang: Chinese detected', S.detect_lang('新闻机构使用安全渠道来保护消息来源并验证地址。' * 5) == 'zh')
+
+    # 3. Clear-web http:// fails closed over Tor (no plaintext retry)
+    seen = []
+    def fail_fetcher(url, timeout):
+        seen.append(url)
+        raise OSError('conn refused')
+    sc_tor = S.Scout({'question': 'test', 'network': 'tor', 'wayback_fallback': False}, td / 's3',
+                     fetcher=fail_fetcher, engines={}, extras=FakeExtras())
+    got = sc_tor.load({'url': 'http://plain.example.org/doc', 'title': 't', 'kind': 'web', 'label': '', 'engine': 'x'})
+    check('tor: clear-web http tries ONLY https and fails closed', got is None and seen == ['https://plain.example.org/doc'], seen)
+
+    # 4. Exit IP logging
+    def ip_fetch(url, timeout):
+        return '{"IP":"185.220.101.42"}', 'application/json', 22
+    sc_ip = S.Scout({'question': 'test', 'network': 'tor', 'log_exit_ip': True}, td / 's4',
+                    fetcher=ip_fetch, engines={}, extras=FakeExtras())
+    check('exit_ip: records IPv4 from check.torproject.org', sc_ip.record_exit_ip() == '185.220.101.42')
+
+    # 5. Onion liveness pre-check pushes dead hosts behind live ones
+    def live_fetch(url, timeout):
+        if 'dead' in url: raise OSError('timeout')
+        return 'ok', 'text/plain', 2
+    sc_lv = S.Scout({'question': 'test', 'network': 'tor'}, td / 's5', fetcher=live_fetch, engines={}, extras=FakeExtras())
+    ordered = sc_lv.probe_onion_liveness([
+        {'url': 'http://dead.onion/', 'kind': 'onion'},
+        {'url': 'http://alive.onion/', 'kind': 'onion'},
+    ])
+    check('liveness: live onion ranked ahead of dead onion', ordered[0]['url'] == 'http://alive.onion/', ordered)
+
+    # 6. Long-page second slice summarization
+    body = ('Paragraph about alpha privacy guidance for journalists. ' * 260) + (' UNIQUE TAIL FACT: SecureDrop uses two air-gapped servers. ' * 80)
+    calls_seen = []
+    def lp_chat(msgs, max_tokens):
+        p = msgs[-1]['content']
+        if 'Check each claim' in p:
+            return '{"supported":[0,1],"unsupported":[]}', 10, 10
+        calls_seen.append('UNIQUE TAIL FACT' in p)
+        if 'UNIQUE TAIL FACT' in p:
+            return json.dumps({'relevant': True, 'summary': 'Tail info', 'notes': [{'claim': 'SecureDrop uses two air-gapped servers.', 'quote': 'UNIQUE TAIL FACT: SecureDrop uses two air-gapped servers.'}]}), 10, 10
+        return json.dumps({'relevant': True, 'summary': 'Head info', 'notes': [{'claim': 'Paragraph about alpha privacy guidance.', 'quote': 'Paragraph about alpha privacy guidance for journalists.'}]}), 10, 10
+    def lp_fetch(url, timeout):
+        return f'<html><title>Long Guide</title><body><p>{body}</p></body></html>', 'text/html', len(body)
+    sc_lp = S.Scout({'question': 'alpha', 'network': 'tor', 'long_page_chunks': True}, td / 's6',
+                    chat=lp_chat, fetcher=lp_fetch, engines={}, extras=FakeExtras())
+    sc_lp.read('alpha', {'url': 'https://long.example.org/', 'title': 'Long', 'kind': 'web', 'label': '', 'engine': 'x'})
+    check('long_page: second slice summarizes tail fact', len(calls_seen) == 2 and any(calls_seen) and any('air-gapped' in n['claim'] for n in sc_lp.notes), (calls_seen, sc_lp.notes))
+
+    # 7. Gate: optional note metadata + stale page flag + exit_ip rendering
+    raw_g = td / 'gate_raw'; raw_g.mkdir()
+    sha = hashlib.sha256(b'page').hexdigest()
+    note = dict(id=1, claim='SecureDrop launched in 2013.', quote='SecureDrop launched in 2013.',
+                url='https://old.example.org/p', title='Old Page', page_sha256=sha,
+                fetched='2026-12-20T00:00:00Z', kind='web', label='', net='tor', round=1, verified=True,
+                published='2021-05-01', lang='es', translation='SecureDrop launched in 2013 (EN).', tier='project')
+    (raw_g / 'dossier.jsonl').write_text(json.dumps(note) + '\n')
+    (raw_g / 'pages.jsonl').write_text(json.dumps({'url': note['url'], 'published': '2021-05-01'}) + '\n')
+    (raw_g / 'report.md').write_text('SecureDrop launched in 2013 [n1].\n')
+    (raw_g / 'run.json').write_text(json.dumps({'question': 'when?', 'dossier_version': 2, 'exit_ip': '198.51.100.9'}))
+    gres = G.gate(raw_g, td / 'gate_clean')
+    gmd = (td / 'gate_raw').parent / 'gate.md'
+    # gate() writes gate.md beside clean/, i.e. td / 'gate.md'
+    md_text = gmd.read_text() if gmd.is_file() else ''
+    check('gate: optional metadata accepted & stale page flagged',
+          gres['ok'] and gres['notes'] == 1 and note['url'] in gres['stale_pages'] and '[old: 2021-05-01]' in md_text and '198.51.100.9' in md_text,
+          (gres, md_text[:200]))
+
+    # 8. HybridScout (breadth -> depth)
+    fake_html = ('<html><title>SD Guide</title><body><main>'
+                 '<p>SecureDrop is an open-source whistleblower submission system built for newsrooms worldwide.</p>'
+                 '<p>Journalists verify the official onion address before publishing it on their website, and readers check the key fingerprint before uploading sensitive documents.</p>'
+                 '</main><a href="http://sdtest22222222222222222222222222222222222222222222222222.onion/">Official Onion</a></body></html>')
+    eng_web = FakeEngine('searxng', 'web', [{'url': 'https://freedom.press/sd', 'title': 'SD Guide', 'snippet': 'whistleblower system', 'kind': 'web', 'label': '', 'engine': 'searxng', 'marked': False}])
+    def h_chat(msgs, max_tokens):
+        p = msgs[-1]['content']
+        if 'Write exactly' in p: return json.dumps({'queries': [{'kind': 'web', 'q': 'securedrop'}]}), 10, 10
+        if 'Pick up to' in p: return json.dumps({'read': [0]}), 10, 10
+        if 'Summarise what this page' in p:
+            return json.dumps({'relevant': True, 'summary': 'SD overview', 'notes': [{'claim': 'SecureDrop is an open-source whistleblower submission system.', 'quote': 'SecureDrop is an open-source whistleblower submission system built for newsrooms worldwide.'}]}), 10, 10
+        if 'Check each claim' in p: return json.dumps({'supported': [0], 'unsupported': []}), 10, 10
+        if 'Verified notes:' in p: return json.dumps({'report': 'SecureDrop is open-source [n1].'}), 10, 10
+        return json.dumps({'thought': 'done', 'action': 'finish', 'args': {}}), 10, 10
+    def h_fetch(url, timeout):
+        return fake_html, 'text/html', len(fake_html)
+    hs = A.HybridScout({'question': 'What is SecureDrop?', 'network': 'tor', 'profile': 'plain'}, td / 'hyb',
+                       chat=h_chat, fetcher=h_fetch, engines={'searxng': eng_web}, extras=FakeExtras())
+    hst = hs.run()
+    check('hybrid: breadth reads & saves note, depth finishes cleanly',
+          hst == 'complete' and len(hs.notes) == 1 and any(e['kind'] == 'hybrid_breadth_done' for e in hs.events),
+          (hst, hs.notes, hs.events))
+
+    # 9. engine/ package schemas match cachyos-replica relay TOOL_PROFILES['scout']
+    defs = ENG.tool_definitions_openai()
+    names = [d['function']['name'] for d in defs]
+    expected_scout = ['search', 'open', 'read', 'find', 'note', 'verify', 'track', 'status', 'finish']
+    check('engine: OpenAI tool names match relay scout profile', names == expected_scout, names)
+    check('engine: all tool schemas order thought/evidence first',
+          all(list(d['function']['parameters']['properties'])[0] in ('thought', 'evidence') for d in defs), names)
+    eng = ENG.ResearchEngine({'question': 'SecureDrop?', 'network': 'tor', 'profile': 'short'}, td / 'eng',
+                             chat=lambda m, mt: ('{"supported":[0],"unsupported":[]}', 5, 5),
+                             fetcher=h_fetch, engines={'searxng': eng_web}, extras=FakeExtras())
+    sr = eng.execute('search', {'thought': 'find official', 'kind': 'web', 'q': 'securedrop'})
+    op = eng.execute('open', {'thought': 'read top result', 'id': sr['results'][0]['id']})
+    nt = eng.execute('note', {'thought': 'save verbatim', 'page': op['page_id'], 'notes': [
+        {'quote': 'SecureDrop is an open-source whistleblower submission system built for newsrooms worldwide.',
+         'claim': 'SecureDrop is an open-source whistleblower submission system.'}
+    ]})
+    ck = eng.execute('verify', {'evidence': 'check saved note', 'mode': 'claim', 'text': 'SecureDrop is an open-source whistleblower system'})
+    rc = eng.execute('verify', {'evidence': 'audit report', 'mode': 'report', 'text': 'SecureDrop is open-source [n1].'})
+    st = eng.execute('status', {'thought': 'check progress'})
+    eng.close()
+    check('engine: search->open->note->verify(claim+report)->status round-trip',
+          sr['ok'] and op['ok'] and nt['total_notes'] == 1 and ck['independent_sources'] == 1 and not rc['issues'] and st['notes'] == 1,
+          (sr, nt, ck, rc, st))
+    act = ENG.parse_json_action('{"thought":"go","action":"status"}')
+    check('engine: JSON-action adapter parses action cleanly', act == ('status', {'thought': 'go'}), act)
+
+    # 10. Eval quality metrics & review sheet
+    qm = SC.quality_metrics(
+        [{'id': 1, 'kind': 'onion', 'page_sha256': sha, 'claim': 'x'}, {'id': 2, 'kind': 'web', 'page_sha256': 'b'*64, 'claim': 'y'}],
+        {'multi_source_notes': 1, 'report_check': []},
+        {'rejected_quotes': 1, 'unsupported_notes': 1, 'events': [{'kind': 'agent_summary', 'valid_turn_rate': 0.875}]},
+    )
+    check('eval: quality metrics computed', qm['unique_onion_pages'] == 1 and qm['unsupported_rate'] == 0.25 and qm['valid_turn_rate'] == 0.875, qm)
+    rows = RS.build_rows(td)  # uses td/clean/dossier.jsonl
+    check('eval: review sheet renders markdown and csv', len(rows) == 0 or 'Manual Review' in RS.render_markdown(rows))
+    (td / 'job_rs' / 'clean').mkdir(parents=True)
+    (td / 'job_rs' / 'clean' / 'dossier.jsonl').write_text(json.dumps(note) + '\n')
+    rs_rows = RS.build_rows(td / 'job_rs')
+    check('eval: review sheet reads gated dossier', len(rs_rows) == 1 and 'useful' in RS.render_markdown(rs_rows) and 'id,kind,site' in RS.render_csv(rs_rows))
+
+    # 11. research.py prune_jobs
+    old_job = td / 'jobs' / 'oldjob' / 'export' / 'out'; old_job.mkdir(parents=True)
+    old_tr = old_job / 'transcript.jsonl'; old_tr.write_text('x')
+    os.utime(old_tr, (time.time() - 40 * 86400, time.time() - 40 * 86400))
+    new_job = td / 'jobs' / 'newjob' / 'export' / 'out'; new_job.mkdir(parents=True)
+    new_tr = new_job / 'transcript.jsonl'; new_tr.write_text('y')
+    rem = R.prune_jobs(30, root=td / 'jobs')
+    check('research: prune removes old transcript and keeps recent one', not old_tr.exists() and new_tr.exists() and len(rem) == 1, rem)
+
+    # 12. Stop-list false-positive & true-positive review
+    check('stoplist: benign cybersecurity/journalism phrases allowed',
+          all(S.blocked(t) is None for t in [
+              'child safety protection report by UNICEF',
+              'underage drinking prevention laws in Europe',
+              'whistleblower leaks archive using SecureDrop',
+              'cryptography paper on elliptic curves and Tor onion routing',
+              'CP/M operating system documentation and links',
+          ]))
+    check('stoplist: explicit CSAM indicator phrases blocked',
+          all(S.blocked(t) == 'child-abuse' for t in [
+              'download csam links here',
+              'pthc archive',
+          ]))
+
+print('UPGRADES UNIT:', 'PASS' if ok_all else 'FAIL')
+sys.exit(0 if ok_all else 1)

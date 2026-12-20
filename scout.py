@@ -37,6 +37,34 @@ PAGE_CHARS = 12000           # page text shown to Qwen per summary call
 PREFETCH = 3                 # pages downloaded ahead (in parallel) while Qwen reads the current one
 PAGE_CAP = 2 * 2**20         # bytes downloaded per page
 WAYBACK_CAP = 5              # max Wayback CDX archive fallback lookups per run (~60 req/min global limit)
+DOSSIER_VERSION = 2
+# Task-specific LLM execution profiles: (temperature, default reasoning_effort).
+# Deterministic extraction/verification stays off + low temp; planning/gaps/synthesis can opt into thinking via job['thinking_effort'].
+LLM_PROFILES = {
+    'summarize': (0.1, 'off'), 'summarize-part2': (0.1, 'off'), 'support': (0.0, 'off'),
+    'choose': (0.1, 'off'), 'verify': (0.0, 'off'), 'route': (0.0, 'off'),
+    'plan': (0.2, 'off'), 'plan-retry': (0.2, 'off'), 'gaps': (0.2, 'off'),
+    'report': (0.2, 'off'), 'agent': (0.2, 'off'),
+}
+THINKING_TASKS = {'plan', 'gaps', 'report'}
+
+
+def detect_lang(text):
+    """Lightweight script/stopword fallback when trafilatura doesn't supply language metadata."""
+    sample = (text or '')[:4000]
+    if not sample.strip(): return ''
+    if len(re.findall(r'[\u0600-\u06FF]', sample)) >= 40:
+        return 'fa' if re.search(r'[\u067E\u0686\u0698\u06AF\u06CC\u06A9]', sample) else 'ar'
+    if len(re.findall(r'[\u0400-\u04FF]', sample)) >= 40: return 'ru'
+    if len(re.findall(r'[\u4E00-\u9FFF]', sample)) >= 25: return 'zh'
+    words = re.findall(r'[a-z]{2,}', sample.lower())
+    if len(words) >= 20:
+        s = set(words)
+        if len(s & {'the', 'and', 'that', 'with', 'for', 'this', 'from'}) >= 3: return 'en'
+        if len(s & {'der', 'die', 'das', 'und', 'ist', 'nicht', 'für'}) >= 3: return 'de'
+        if len(s & {'les', 'des', 'est', 'une', 'pour', 'dans', 'avec'}) >= 3: return 'fr'
+        if len(s & {'los', 'las', 'que', 'una', 'para', 'con', 'por'}) >= 3: return 'es'
+    return ''
 # Fixed, not configurable: pages or queries matching child-abuse indicators are dropped unread and the site blocked.
 ABUSE = re.compile(r'\b(child\s*porn\w*|c\.?p\.?\s*links?|pthc|jail\s*bait|preteen\s*(sex|nude|porn)|under\s*age\s*(sex|nude|porn)|'
                    r'lolita\s*(sex|nude|porn|bbs)|toddler\s*(sex|porn)|kid(s|die)?\s*porn|csam\s*(links?|shop|market|videos?))\b', re.I)
@@ -242,7 +270,7 @@ class Scout:
         self.timing = {'model_s': 0.0, 'net_wait_s': 0.0}   # where the run's time goes: Qwen vs waiting for Tor/WARP
         self.extras = extras if extras is not None else X.Extras(HERE / 'deps')
         self.cleaned = 0; self.dead_engines = set(); self.seen_simhashes = {}; self.mirrors_skipped = 0
-        self.wayback_used = 0; self.archived_pages = 0
+        self.wayback_used = 0; self.archived_pages = 0; self.exit_ip = ''
         self.t0 = clock(); self.bytes = 0; self.tokens = {'prompt': 0, 'completion': 0}; self.calls = 0
         self.used = {'web': 0, 'onion': 0}; self.pages = {}; self.notes = []; self.searches = []; self.round = 0
         self.blocked_hosts = set(); self.events = []; self.rejected_quotes = 0; self.unsupported = 0; self.blocked_counts = {}
@@ -429,24 +457,42 @@ class Scout:
                     by_url[key] = item; merged.append(item)
         return merged
 
-    def add_note(self, claim, quote, page):
+    def add_note(self, claim, quote, page, translation=''):
         q = ' '.join(str(quote).split())
         if len(q) < 12 or norm(q) not in page['norm']:
             self.rejected_quotes += 1; return None
         n = dict(id=len(self.notes) + 1, claim=' '.join(str(claim).split())[:2000], quote=q[:4000], url=page['url'],
                  title=page['title'][:300], page_sha256=page['sha256'], fetched=page['fetched'], kind=page['kind'],
                  label=page['label'], net=self.network, round=self.round, verified=True)
+        if page.get('published'): n['published'] = str(page['published'])[:32]
+        if page.get('lang'): n['lang'] = str(page['lang'])[:16]
+        if page.get('tier'): n['tier'] = str(page['tier'])[:24]
+        tr = ' '.join(str(translation or '').split())[:2000]
+        if tr: n['translation'] = tr
         self.notes.append(n); return n
 
+    def llm_profile(self, task):
+        temp, eff = LLM_PROFILES.get(task or '', (0.2, 'off'))
+        if task in THINKING_TASKS and self.job.get('thinking_effort') in ('low', 'medium', 'high', 'xhigh', 'minimal'):
+            eff = self.job['thinking_effort']
+        return temp, eff
+
     # ---------------------------------------------------------------- Qwen
-    def _relay_chat(self, messages, max_tokens):
-        body = json.dumps({'model': MODEL, 'messages': messages, 'max_tokens': max_tokens, 'temperature': 0.3,
-                           'chat_template_kwargs': {'enable_thinking': False}}).encode()
+    def _relay_chat(self, messages, max_tokens, task=None):
+        temp, eff = self.llm_profile(task)
+        payload = {'model': MODEL, 'messages': messages, 'max_tokens': max_tokens, 'temperature': temp,
+                   'reasoning_effort': eff, 'chat_template_kwargs': {'enable_thinking': eff != 'off'}}
+        body = json.dumps(payload).encode()
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))      # the relay is local, never proxied
         req = urllib.request.Request(RELAY, data=body, headers={'Content-Type': 'application/json'})
         with opener.open(req, timeout=900) as r: j = json.loads(r.read())
         u = j.get('usage') or {}
         return j['choices'][0]['message'].get('content') or '', u.get('prompt_tokens', 0), u.get('completion_tokens', 0)
+
+    def _call_chat(self, msgs, max_tokens, task=None):
+        if self.chat == self._relay_chat:
+            return self._relay_chat(msgs, max_tokens, task=task)
+        return self.chat(msgs, max_tokens)
 
     def ask(self, task, prompt, max_tokens=1500):
         """One JSON answer from Qwen. Retries once with the parse error; returns {} if it still fails."""
@@ -456,7 +502,7 @@ class Scout:
         for attempt in (1, 2):
             self.check_time()
             t = self.clock()
-            try: text, pt, ct = self.chat(msgs, max_tokens)
+            try: text, pt, ct = self._call_chat(msgs, max_tokens, task=task)
             finally: self.timing['model_s'] += self.clock() - t
             self.calls += 1; self.tokens['prompt'] += pt; self.tokens['completion'] += ct
             self.transcript.write(json.dumps({'task': task, 'attempt': attempt, 'prompt': prompt[:20000], 'answer': text[:20000]}) + '\n')
@@ -605,8 +651,8 @@ class Scout:
         if sp.scheme == 'https' and onion:
             tries.append('http://' + url[len('https://'):])      # many onion sites serve plain http only (Tor already encrypts)
         if sp.scheme == 'http' and not onion and self.network == 'tor':
-            # clear-web http over Tor can be read and rewritten by the exit relay: use https; plain http only as a logged fallback
-            tries = ['https://' + url[len('http://'):], url]
+            # Fail closed on clear-web plaintext http over Tor: an exit relay can read or alter it. Rely on HTTPS or Wayback CDX.
+            tries = ['https://' + url[len('http://'):]]
         raw = None; archive_date = None
         for u in tries:
             try:
@@ -651,6 +697,7 @@ class Scout:
                 meta_lang = meta.get('lang') or ''
             n_main, n_full = len(' '.join((main or '').split())), len(' '.join(text.split()))
             if n_main >= MIN_TEXT and n_main >= 0.3 * n_full: text = main; self.cleaned += 1   # not when it throws away most of the page (lists, directories)
+        if not meta_lang: meta_lang = detect_lang(text)
         # Near-duplicate / mirror collapse (e.g. cloned .onion sites).
         sh = simhash64(text) if len(text) >= 400 else 0
         if sh:
@@ -685,6 +732,54 @@ class Scout:
         self.index_page(url, text)
         return page, text, doc
 
+    def record_exit_ip(self):
+        """Best-effort exit IP check once per run (logged in run.json & gate.md; never fatal)."""
+        url = 'https://check.torproject.org/api/ip' if self.network == 'tor' else 'https://api.ipify.org?format=json'
+        try:
+            body, _, _ = self.fetch_raw(url, 15)[:3]
+            d = json.loads(body)
+            ip = str(d.get('IP') or d.get('ip') or '').strip()
+            if re.fullmatch(r'[0-9a-fA-F.:]{3,45}', ip):
+                self.exit_ip = ip
+                self.event('exit_ip', ip=ip, network=self.network)
+        except Exception as x:
+            self.event('exit_ip_failed', why=f'{x.__class__.__name__}: {str(x)[:100]}')
+        return self.exit_ip
+
+    def probe_onion_liveness(self, cands, limit=6, timeout=8):
+        """Parallel short probe of onion search candidates; dead hosts are pushed behind live ones."""
+        onions = [c for c in cands if c.get('kind') == 'onion'][:limit]
+        if not onions: return cands
+        def alive(c):
+            try:
+                self.fetch_raw(c['url'], timeout)
+                return True
+            except Exception:
+                return False
+        with ThreadPoolExecutor(max_workers=min(4, len(onions)), thread_name_prefix='probe') as pool:
+            flags = dict(zip([c['url'] for c in onions], pool.map(alive, onions)))
+        live = [c for c in cands if flags.get(c['url'], True)]
+        dead = [c for c in cands if not flags.get(c['url'], True)]
+        if dead: self.event('onion_liveness', live=len(onions) - len(dead), dead=len(dead))
+        return live + dead
+
+    def _summarize_slice(self, task, question, title, url, view, lang=''):
+        lang_hint = (' If the quote is NOT in English, keep "quote" verbatim in the original language and add "translation" in English.'
+                     if lang and lang != 'en' else '')
+        r = self.ask(task, f'Research question:\n{question}\n\nPage: {title}\nURL: {url}\n---\n{view}\n---\n'
+                           f'Summarise what this page says that is relevant, and give up to 5 notes. Each note is a short claim '
+                           f'plus an EXACT quote copied word for word from the page text above (no paraphrase). '
+                           f'IMPORTANT: each claim may ONLY restate facts directly stated in its quote — do not add names, numbers, dates, or conclusions not in the quote.{lang_hint}\n'
+                           f'Return {{"relevant": true|false, "summary": "...", "notes": [{{"claim": "...", "quote": "...", "translation": ""}}]}}', 2000)
+        cand_notes = []
+        for n in (r.get('notes') or [])[:5]:
+            if not isinstance(n, dict): continue
+            claim, quote = ' '.join(str(n.get('claim', '')).split()), ' '.join(str(n.get('quote', '')).split())
+            tr = ' '.join(str(n.get('translation', '')).split())
+            if len(quote) < 12 or norm(quote) not in self.pages[url]['norm']: self.rejected_quotes += 1
+            elif claim: cand_notes.append((claim, quote, tr))
+        return str(r.get('summary', '')), cand_notes
+
     def read(self, question, cand):
         got = self.load(cand)
         if not got: return False
@@ -694,21 +789,22 @@ class Scout:
             self.event('passages_selected', url=url[:200], chars=len(view), total=len(text))
         else:
             view = text
-        r = self.ask('summarize', f'Research question:\n{question}\n\nPage: {title}\nURL: {url}\n---\n{view}\n---\n'
-                                  f'Summarise what this page says that is relevant, and give up to 5 notes. Each note is a short claim '
-                                  f'plus an EXACT quote copied word for word from the page text above (no paraphrase). '
-                                  f'IMPORTANT: each claim may ONLY restate facts directly stated in its quote — do not add names, numbers, dates, or conclusions not in the quote.\n'
-                                  f'Return {{"relevant": true|false, "summary": "...", "notes": [{{"claim": "...", "quote": "..."}}]}}', 2000)
-        page['summary'] = ' '.join(str(r.get('summary', '')).split())[:2000]
-        cand_notes = []
-        for n in (r.get('notes') or [])[:5]:
-            if not isinstance(n, dict): continue
-            claim, quote = ' '.join(str(n.get('claim', '')).split()), ' '.join(str(n.get('quote', '')).split())
-            if len(quote) < 12 or norm(quote) not in page['norm']: self.rejected_quotes += 1      # not verbatim
-            elif claim: cand_notes.append((claim, quote))
-        ok = self.support(cand_notes) if cand_notes else set()
-        for i, (claim, quote) in enumerate(cand_notes):
-            if ok is None or i in ok: self.add_note(claim, quote, page)
+        s1, cand_notes = self._summarize_slice('summarize', question, title, url, view, page.get('lang', ''))
+        summaries = [' '.join(s1.split())] if s1.strip() else []
+        # For very long pages, summarize a second slice from chunks not already shown in slice 1.
+        if self.job.get('long_page_chunks', True) and len(text) > int(PAGE_CHARS * 1.5):
+            all_chunks = self.page_chunks.get(url, [])
+            unseen = [c for c in all_chunks[len(all_chunks) // 2:] if c[:120] not in view]
+            tail_view = '\n[...]\n'.join(unseen)[:PAGE_CHARS]
+            if len(tail_view) >= MIN_TEXT:
+                s2, more = self._summarize_slice('summarize-part2', question, title, url, tail_view, page.get('lang', ''))
+                if s2.strip(): summaries.append(' '.join(s2.split()))
+                seen_q = {norm(c[1]) for c in cand_notes}
+                cand_notes += [m for m in more if norm(m[1]) not in seen_q][:3]
+        page['summary'] = ' '.join(summaries)[:2000]
+        ok = self.support([(c, q) for c, q, _ in cand_notes]) if cand_notes else set()
+        for i, (claim, quote, tr) in enumerate(cand_notes):
+            if ok is None or i in ok: self.add_note(claim, quote, page, translation=tr)
             else: self.unsupported += 1
         return True
 
@@ -750,6 +846,7 @@ class Scout:
         q = self.job['question']; status = 'complete'
         self.round = 1
         try:
+            if self.job.get('log_exit_ip'): self.record_exit_ip()
             if self.job.get('health_check'): self.check_engines()
             queries = self.plan(q)
             while queries:
@@ -761,6 +858,7 @@ class Scout:
                 for od in getattr(self, 'discovered_onions', []):
                     if od['url'] not in self.pages: cands.append(od)
                 cands = self.order(q, dedupe(cands))
+                if self.job.get('onion_liveness_check'): cands = self.probe_onion_liveness(cands)
                 kinds = [k for k in ('web', 'onion') if any(c['kind'] == k for c in cands)]
                 round_budget = min(self.budget['pages'] - len(self.pages), self.budget['pages'] // max(1, self.budget['rounds']))
                 share = max(1, round_budget // max(1, len(kinds)))
@@ -841,7 +939,8 @@ class Scout:
             jl('snapshots.jsonl', [{'page_sha256': p['sha256'], 'url': p['url'], 'text': '\n'.join(self.page_chunks.get(p['url'], []))}
                                    for p in self.pages.values()])
         (self.out / 'report.md').write_text(rep)
-        run = dict(question=self.job['question'], profile=self.job.get('profile', 'short'), network=self.network, status=status,
+        run = dict(dossier_version=DOSSIER_VERSION, question=self.job['question'], profile=self.job.get('profile', 'short'),
+                   network=self.network, exit_ip=self.exit_ip, status=status,
                    budget=self.budget, rounds=self.round, used_queries=self.used, pages=len(self.pages), notes=len(self.notes),
                    rejected_quotes=self.rejected_quotes, unsupported_notes=self.unsupported, mbytes=round(self.bytes / 2**20, 2), model_calls=self.calls,
                    tokens=self.tokens, seconds=round(self.clock() - self.t0, 1), engines=sorted(self.engines),
@@ -892,9 +991,13 @@ def rank(question, cands):
 
 if __name__ == '__main__':
     job = json.loads(Path(sys.argv[1]).read_text())
-    if job.get('driver', 'script') == 'agent':
+    drv = job.get('driver', 'script')
+    if drv == 'agent':
         import agent_scout
         status = agent_scout.AgentScout(job, sys.argv[2]).run()
+    elif drv == 'hybrid':
+        import agent_scout
+        status = agent_scout.HybridScout(job, sys.argv[2]).run()
     else:
         status = Scout(job, sys.argv[2]).run()
     print('SCOUT', status)

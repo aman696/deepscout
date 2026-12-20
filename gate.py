@@ -20,10 +20,12 @@ SECRETS = [('private key', re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----')), (
            ('API key (sk-)', re.compile(r'\bsk-[A-Za-z0-9_-]{20,}')), ('Google API key', re.compile(r'\bAIza[0-9A-Za-z_-]{35}\b'))]
 NOTE_KEYS = {'id': int, 'claim': str, 'quote': str, 'url': str, 'title': str, 'page_sha256': str, 'fetched': str, 'kind': str,
              'label': str, 'net': str, 'round': int, 'verified': bool}
+OPTIONAL_NOTE_KEYS = {'published': str, 'lang': str, 'translation': str, 'tier': str}
+STALE_YEARS = 2
 # The content stop-list is enforced here too: the scout VM is untrusted, so its own filter is not enough.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scout import blocked, norm    # noqa: E402  (host copies of scout.py and blocklist.txt, not the VM's)
-CAPS = {'claim': 2000, 'quote': 4000, 'url': 2000, 'title': 300}
+CAPS = {'claim': 2000, 'quote': 4000, 'url': 2000, 'title': 300, 'published': 32, 'lang': 16, 'translation': 2000, 'tier': 24}
 _SRC = Path(__file__).resolve().parent / 'sources.toml'
 SOURCES = tomllib.loads(_SRC.read_text()) if _SRC.exists() else {}
 WORD = re.compile(r'[a-z0-9]{4,}')
@@ -119,22 +121,34 @@ def text_problem(s):
 
 
 def check_note(n):
-    if not isinstance(n, dict) or set(n) != set(NOTE_KEYS): return 'wrong fields'
+    if not isinstance(n, dict): return 'wrong fields'
+    keys = set(n)
+    req = set(NOTE_KEYS)
+    if not req <= keys or keys - req - set(OPTIONAL_NOTE_KEYS): return 'wrong fields'
     for k, t in NOTE_KEYS.items():
         if not isinstance(n[k], t) or (t is int and isinstance(n[k], bool)): return f'{k}: wrong type'
+    for k, t in OPTIONAL_NOTE_KEYS.items():
+        if k in n and not isinstance(n[k], t): return f'{k}: wrong type'
     for k, cap in CAPS.items():
-        if len(n[k]) > cap: return f'{k}: too long'
+        if k in n and len(n[k]) > cap: return f'{k}: too long'
     sp = urlsplit(n['url'])
     if sp.scheme not in ('http', 'https') or not sp.hostname: return 'url: not http(s)'
     if not re.fullmatch(r'[0-9a-f]{64}', n['page_sha256']): return 'page_sha256: bad'
     if n['kind'] not in ('web', 'onion') or n['net'] not in ('warp', 'tor', 'internet'): return 'kind/net: bad'
     if n['verified'] is not True: return 'quote not verified against the page'
-    cat = blocked(' '.join((n['claim'], n['quote'], n['title'], n['url'])))
+    check_fields = [n['claim'], n['quote'], n['title'], n['url']] + ([n['translation']] if 'translation' in n else [])
+    cat = blocked(' '.join(check_fields))
     if cat: return f'block-list ({cat})'
-    for k in ('claim', 'quote', 'title', 'url'):
+    for k in ('claim', 'quote', 'title', 'url', 'translation', 'published', 'lang', 'tier'):
+        if k not in n: continue
         p = text_problem(n[k])
         if p: return f'{k}: {p}'
     return None
+
+
+def page_year(date_str):
+    m = re.match(r'^(\d{4})', str(date_str or '').strip())
+    return int(m.group(1)) if m else None
 
 
 def gate(raw, out=None):
@@ -182,6 +196,28 @@ def gate(raw, out=None):
     if isinstance(res['files'].get('run.json'), int):
         try: run = json.loads((raw / 'run.json').read_text())
         except ValueError: res['refused'].append(dict(file='run.json', why='not JSON'))
+    pages_meta = {}
+    if isinstance(res['files'].get('pages.jsonl'), int):
+        for line in (raw / 'pages.jsonl').read_text('utf-8', 'replace').splitlines():
+            if not line.strip(): continue
+            try:
+                pg = json.loads(line)
+                if isinstance(pg, dict) and isinstance(pg.get('url'), str): pages_meta[pg['url']] = pg
+            except ValueError:
+                pass
+    import time as _time
+    ref_year = page_year(notes[0]['fetched']) if notes else _time.gmtime().tm_year
+    ref_year = ref_year or _time.gmtime().tm_year
+    stale_pages = {}
+    for u, pg in pages_meta.items():
+        pub = pg.get('published') or pg.get('archive_date') or ''
+        yr = page_year(pub)
+        if yr and ref_year - yr > STALE_YEARS:
+            stale_pages[u] = str(pub)[:10]
+    for n in notes:
+        if not n.get('published') and n['url'] in pages_meta and pages_meta[n['url']].get('published'):
+            yr = page_year(pages_meta[n['url']]['published'])
+            if yr and ref_year - yr > STALE_YEARS: stale_pages.setdefault(n['url'], str(pages_meta[n['url']]['published'])[:10])
     sites = Counter(urlsplit(n['url']).hostname for n in notes)
     tags = {urlsplit(n['url']).hostname: source_tag(n['url'], n['label']) for n in notes}
     confirmed = cross_check(notes)
@@ -191,8 +227,9 @@ def gate(raw, out=None):
                kinds=dict(Counter(n['kind'] for n in notes)), labels=dict(Counter(n['label'] or 'none' for n in notes)),
                sites=dict(sites.most_common()), source_tags=tags, confirmed_by={f'n{k}': v for k, v in confirmed.items()},
                multi_source_notes=sum(1 for v in confirmed.values() if v), contradictions=contradictions, report_check=checks,
-               snapshot_verified=bool(snapshots),
-               run={k: run.get(k) for k in ('status', 'profile', 'network', 'rounds', 'used_queries',
+               snapshot_verified=bool(snapshots), stale_pages=stale_pages,
+               dossier_version=run.get('dossier_version', 1),
+               run={k: run.get(k) for k in ('dossier_version', 'exit_ip', 'status', 'profile', 'network', 'rounds', 'used_queries',
                'pages', 'notes', 'rejected_quotes', 'unsupported_notes', 'mbytes', 'model_calls', 'tokens', 'seconds', 'engines', 'engine_errors', 'blocked_hosts', 'timing', 'extras', 'pages_cleaned')})
     if out.exists(): shutil.rmtree(out)
     out.mkdir(parents=True)
@@ -228,13 +265,14 @@ def render(res, notes, report):
     r = res['run']; L = [f'# Gate report — {"OK" if res["ok"] else "PROBLEMS"}', '',
                          '> Web text below is shown as plain text. URLs are not links on purpose: opening one in a normal browser '
                          'goes out from your real IP; open .onion addresses only in Tor Browser.', '']
-    L.append(f'- Run: {r.get("status")}, profile {r.get("profile")}, network {r.get("network")}, {r.get("rounds")} round(s), '
+    L.append(f'- Run: {r.get("status")}, profile {r.get("profile")}, network {r.get("network")}{", exit IP " + code(r["exit_ip"]) if r.get("exit_ip") else ""}, {r.get("rounds")} round(s), '
              f'queries {r.get("used_queries")}, {r.get("pages")} pages, {r.get("mbytes")} MB, {r.get("seconds")} s, '
              f'{r.get("model_calls")} Qwen calls, tokens {r.get("tokens")}')
     L.append(f'- Notes kept: {res["notes"]} (kinds {res["kinds"]}, labels {res["labels"]}); refused by the gate: {res["refused_notes"]}; '
              f'quotes the scout rejected as not verbatim: {r.get("rejected_quotes")}; '
              f'notes dropped because the quote did not support the claim: {r.get("unsupported_notes")}')
     if r.get('timing'): L.append(f'- Time: Qwen {r["timing"].get("model_s")} s, waiting for the network {r["timing"].get("net_wait_s")} s, other {r["timing"].get("other_s")} s; extras {r.get("extras")}; pages cleaned {r.get("pages_cleaned")}')
+    if res.get('stale_pages'): L.append(f'- Stale pages (>{STALE_YEARS}y old): {len(res["stale_pages"])}')
     if res['notes']: L.append(f'- Facts confirmed by 2+ sites: {res["multi_source_notes"]} of {res["notes"]} notes (the rest are single-source)')
     if res.get('contradictions'): L.append(f'- Possible contradictions: {len(res["contradictions"])} pair(s) (see below)')
     if res['report_check']: L.append(f'- Report check: {len(res["report_check"])} sentence(s) to look at (see below)')
@@ -243,8 +281,11 @@ def render(res, notes, report):
     L += ['', '## Sources', ''] + [f'- {code(h)} [{res["source_tags"].get(h, "unknown")}]: {c} note(s)' for h, c in res['sites'].items()]
     if res['refused']: L += ['', '## Refused', ''] + [f'- {x["file"]}{":" + str(x["line"]) if "line" in x else ""}: {x["why"]}' for x in res['refused'][:100]]
     cb = res['confirmed_by']
+    stale = res.get('stale_pages') or {}
     def conf(n): return f' ✓ also {len(cb[f"n{n["id"]}"])} other site(s)' if cb.get(f'n{n["id"]}') else ' (single source)'
-    L += ['', '## Notes', ''] + [f'- **n{n["id"]}** ({n["kind"]}{", " + n["label"] if n["label"] else ""}; {res["source_tags"].get(urlsplit(n["url"]).hostname, "unknown")}{conf(n)}) {safe(n["claim"])}\n  > {safe(n["quote"][:400])}\n  — {code(n["url"])}' for n in notes]
+    def old(n): return f' [old: {stale[n["url"]]}]' if n['url'] in stale else ''
+    def tr(n): return f'\n  *(EN translation: {safe(n["translation"])})*' if n.get('translation') else ''
+    L += ['', '## Notes', ''] + [f'- **n{n["id"]}** ({n["kind"]}{", " + n["label"] if n["label"] else ""}; {res["source_tags"].get(urlsplit(n["url"]).hostname, "unknown")}{conf(n)}{old(n)}) {safe(n["claim"])}\n  > {safe(n["quote"][:400])}{tr(n)}\n  — {code(n["url"])}' for n in notes]
     if res.get('contradictions'):
         L += ['', '## Possible contradictions (check both sides)', ''] + [
             f'- {", ".join(c["notes"])} ({", ".join(code(s) for s in c["sites"])}): {safe(c["claims"][0])} **vs** {safe(c["claims"][1])}'

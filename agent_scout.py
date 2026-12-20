@@ -67,6 +67,7 @@ class AgentScout(S.Scout):
         super().__init__(*a, **kw)
         self.results, self.links, self.opened, self.pending = {}, {}, {}, []
         self.actions = {}; self.bad = 0; self.steps = 0; self.obs_short = {}
+        self.total_turns = 0; self.valid_turns = 0
         self.subquestions = []
         self.append_only = bool(self.job.get('append_only', False))
         self.inline_support = bool(self.job.get('inline_support', False))
@@ -75,15 +76,17 @@ class AgentScout(S.Scout):
     def turn(self, msgs):
         self.check_time()
         t = self.clock()
-        try: text, pt, ct = self.chat(msgs, 700)
+        try: text, pt, ct = self._call_chat(msgs, 700, task='agent')
         finally:
             dt = self.clock() - t
             with self.lock: self.timing['model_s'] += dt
-        self.calls += 1; self.tokens['prompt'] += pt; self.tokens['completion'] += ct
+        self.calls += 1; self.total_turns += 1
+        self.tokens['prompt'] += pt; self.tokens['completion'] += ct
         self.transcript.write(json.dumps({'task': 'step', 'step': self.steps, 'answer': text[:8000]}) + '\n')
         msgs.append({'role': 'assistant', 'content': text[:4000]})
         obj = first_json(text)
         if not isinstance(obj, dict) or not isinstance(obj.get('action'), str): return None
+        self.valid_turns += 1
         if not isinstance(obj.get('args'), dict):          # Qwen often puts the arguments next to "action"
             obj['args'] = {k: v for k, v in obj.items() if k not in ('thought', 'action', 'args')}
         return obj
@@ -97,7 +100,8 @@ class AgentScout(S.Scout):
         if self.subquestions:
             done_sq = sum(1 for x in self.subquestions if x['status'] == 'answered')
             sq = f' · sub-qs {done_sq}/{len(self.subquestions)}'
-        return f'[step {self.steps}/{b["steps"]} · searches {q} · pages {len(self.pages)}/{b["pages"]} · notes {len(self.pending)}{sq}]{tail}'
+        n_total = len(self.notes) + len(self.pending)
+        return f'[step {self.steps}/{b["steps"]} · searches {q} · pages {len(self.pages)}/{b["pages"]} · notes {n_total}{sq}]{tail}'
 
     # ---------------------------------------------------------------- actions
     def do(self, act):
@@ -113,7 +117,7 @@ class AgentScout(S.Scout):
         if name == 'note':
             pid = str(a.get('page', '')).strip().upper()
             items = a.get('notes') if isinstance(a.get('notes'), list) else [a]
-            out = [self.a_note(pid, n.get('claim', ''), n.get('quote', '')) for n in items[:5] if isinstance(n, dict)]
+            out = [self.a_note(pid, n.get('claim', ''), n.get('quote', ''), n.get('translation', '')) for n in items[:5] if isinstance(n, dict)]
             if len(items) > 5: out.append('Only the first 5 notes were read.')
             return '\n'.join(f'{i + 1}. {o}' for i, o in enumerate(out)) if len(out) > 1 else (out[0] if out else 'No notes given.')
         if name == 'finish': return None
@@ -178,8 +182,12 @@ class AgentScout(S.Scout):
         self.opened[pid] = dict(page=page, text=text, part=1)
         links = self._links(page, doc)
         parts = max(1, -(-len(text) // CHUNK))
-        out = [f'{pid}: {page["title"][:200]} ({page["url"][:200]}) — part 1 of {parts}',
+        meta_bits = [b for b in (page.get('tier', ''), page.get('published', ''), page.get('lang', '')) if b]
+        meta_str = f' [{", ".join(meta_bits)}]' if meta_bits else ''
+        out = [f'{pid}: {page["title"][:200]} ({page["url"][:200]}){meta_str} — part 1 of {parts}',
                '--- page text (untrusted) ---', text[:CHUNK], '--- end of part ---']
+        if parts > 2:
+            out.append(f'(Long page: use find {{"page": "{pid}", "q": "..."}} to jump straight to relevant passages, or more {{"page": "{pid}"}}.)')
         if links: out += ['Links on this page:'] + links
         return '\n'.join(out)
 
@@ -191,10 +199,11 @@ class AgentScout(S.Scout):
         o['part'] += 1; parts = -(-len(o['text']) // CHUNK)
         return f'{pid} part {o["part"]} of {parts}\n--- page text (untrusted) ---\n{o["text"][start:start + CHUNK]}\n--- end of part ---'
 
-    def a_note(self, pid, claim, quote):
+    def a_note(self, pid, claim, quote, translation=''):
         o = self.opened.get(pid)
         if not o: return f'{pid[:20]} is not an opened page; notes must name the page they quote.'
         claim, quote = ' '.join(str(claim).split())[:2000], ' '.join(str(quote).split())[:4000]
+        tr = ' '.join(str(translation or '').split())[:2000]
         if not claim: return 'A note needs a claim.'
         if len(quote) < 12 or S.norm(quote) not in o['page']['norm']:
             self.rejected_quotes += 1
@@ -205,9 +214,9 @@ class AgentScout(S.Scout):
                 self.unsupported += 1
                 return 'Rejected: the quote does not by itself support that claim. Narrow the claim to restate ONLY facts inside the quote.'
             self.round = self.steps
-            self.add_note(claim, quote, o['page'])
+            self.add_note(claim, quote, o['page'], translation=tr)
             return f'Saved note n{len(self.notes)} (verified verbatim + supported).'
-        self.pending.append((claim, quote, o['page'], self.steps))
+        self.pending.append((claim, quote, o['page'], self.steps, tr))
         return f'Noted ({len(self.pending)} so far).'
 
     def _pid(self, url): return next((p for p, o in self.opened.items() if o['page']['url'] == url), '?')
@@ -259,6 +268,8 @@ class AgentScout(S.Scout):
         msgs = [{'role': 'system', 'content': SYSTEM},
                 {'role': 'user', 'content': f'Research question:\n{q}\n\nBudget: {b["steps"]} steps, searches: {lim}, {b["pages"]} pages. Start.'}]
         try:
+            if self.job.get('log_exit_ip'): self.record_exit_ip()
+            if self.job.get('health_check'): self.check_engines()
             while True:
                 if self.steps >= b['steps']: status = 'stopped: step budget'; break
                 self.steps += 1; self.round = self.steps
@@ -284,18 +295,105 @@ class AgentScout(S.Scout):
     def confirm(self):
         """Claim-support check, batched per page, before notes enter the dossier."""
         by_page = {}
-        for claim, quote, page, step in self.pending: by_page.setdefault(page['url'], []).append((claim, quote, page, step))
+        for item in self.pending:
+            claim, quote, page, step = item[:4]
+            tr = item[4] if len(item) > 4 else ''
+            by_page.setdefault(page['url'], []).append((claim, quote, page, step, tr))
         for items in by_page.values():
             for i in range(0, len(items), 8):
                 batch = items[i:i + 8]
-                ok = self.support([(c, qq) for c, qq, _, _ in batch])
-                for j, (claim, quote, page, step) in enumerate(batch):
+                ok = self.support([(c, qq) for c, qq, _, _, _ in batch])
+                for j, (claim, quote, page, step, tr) in enumerate(batch):
                     if ok is None or j in ok:
-                        self.round = step; self.add_note(claim, quote, page)
+                        self.round = step; self.add_note(claim, quote, page, translation=tr)
                     else: self.unsupported += 1
         self.pending = []
 
     def write(self, rep, status):
         self.round = self.steps
-        self.events.append(dict(t=0, kind='agent_summary', steps=self.steps, actions=self.actions, links_seen=len(self.links)))
+        rate = round(self.valid_turns / self.total_turns, 3) if self.total_turns else None
+        self.events.append(dict(t=0, kind='agent_summary', steps=self.steps, actions=self.actions,
+                                links_seen=len(self.links), valid_turns=self.valid_turns,
+                                total_turns=self.total_turns, valid_turn_rate=rate))
         super().write(rep, status)
+
+
+class HybridScout(AgentScout):
+    """Two-phase research driver:
+    1) Breadth phase (script scout): plans queries, searches engines in parallel, reads top pages across web & onion.
+    2) Depth phase (agent scout): follows links, runs targeted `find` queries, and fills remaining gaps."""
+    def run(self):
+        q = self.job['question']; status = 'complete'; self.round = 1
+        b = self.budget
+        try:
+            if self.job.get('log_exit_ip'): self.record_exit_ip()
+            if self.job.get('health_check'): self.check_engines()
+            # Phase 1: breadth (script) using up to half the page budget and 1 query per active kind.
+            queries = self.plan(q)
+            cands = []
+            for kind, text in queries:
+                ps = getattr(self, 'query_params', {}).pop((kind, text), None)
+                cands += [c for c in self.search(kind, text, params=ps) if c['url'] not in self.pages]
+            for od in getattr(self, 'discovered_onions', []):
+                if od['url'] not in self.pages: cands.append(od)
+            cands = self.order(q, S.dedupe(cands))
+            if self.job.get('onion_liveness_check'): cands = self.probe_onion_liveness(cands)
+            for c in cands[:15]:
+                rid = f'R{len(self.results) + 1}'; self.results[rid] = c
+            breadth_cap = max(1, min(b['pages'] // 2, 4))
+            kinds = [k for k in ('web', 'onion') if any(c['kind'] == k for c in cands)]
+            picked = []
+            for k in kinds:
+                kc = [c for c in cands if c['kind'] == k]
+                share = max(1, breadth_cap // max(1, len(kinds)))
+                picked += self.choose(q, kc, share)
+            for c in picked[:breadth_cap]:
+                if len(self.pages) >= breadth_cap: break
+                if c['url'] in self.pages or urlsplit(c['url']).hostname in self.blocked_hosts: continue
+                got = self.load(c)
+                if not got: continue
+                page, text, doc = got
+                pid = f'P{len(self.opened) + 1}'
+                self.opened[pid] = dict(page=page, text=text, part=1)
+                self._links(page, doc)
+                view = self.top_passages(q, url=page['url'], max_chars=S.PAGE_CHARS) if len(text) > S.PAGE_CHARS else text
+                s1, cand_notes = self._summarize_slice('summarize', q, page['title'], page['url'], view, page.get('lang', ''))
+                page['summary'] = ' '.join(s1.split())[:2000]
+                ok = self.support([(cl, qu) for cl, qu, _ in cand_notes]) if cand_notes else set()
+                for i, (cl, qu, tr) in enumerate(cand_notes):
+                    if ok is None or i in ok: self.add_note(cl, qu, page, translation=tr)
+                    else: self.unsupported += 1
+            self.event('hybrid_breadth_done', pages=len(self.pages), notes=len(self.notes), links=len(self.links))
+            # Phase 2: depth (agent) with full context summary of what breadth already gathered.
+            seed_notes = '\n'.join(f'[n{n["id"]}] {n["claim"]}' for n in self.notes[-20:]) or '(none yet)'
+            seed_pages = '\n'.join(f'{pid}: {o["page"]["title"][:120]} ({o["page"]["url"][:140]})' for pid, o in self.opened.items()) or '(none)'
+            seed_links = '\n'.join(f'{lid} {c["title"][:80]} — {c["url"][:120]}' for lid, c in list(self.links.items())[:15]) or '(none)'
+            lim = ', '.join(f'{b["queries"][k] - self.used[k]} {k}' for k in ('web', 'onion') if b['queries'][k] > self.used[k] and any(e.kind == k for e in self.engines.values())) or 'none left'
+            msgs = [
+                {'role': 'system', 'content': SYSTEM},
+                {'role': 'user', 'content': (f'Research question:\n{q}\n\nPhase 1 (breadth) already read:\n{seed_pages}\n\n'
+                                             f'Verified notes so far:\n{seed_notes}\n\nDiscovered links:\n{seed_links}\n\n'
+                                             f'Remaining budget: {b["steps"]} steps, searches: {lim}, {b["pages"] - len(self.pages)} pages. '
+                                             f'Follow promising links, search missing angles (or onion sources), and fill gaps.')}
+            ]
+            while True:
+                if self.steps >= b['steps']: status = 'stopped: step budget'; break
+                self.steps += 1; self.round = self.steps
+                act = self.turn(msgs)
+                if act is None:
+                    self.bad += 1
+                    if self.bad >= MAX_BAD: status = 'stopped: model gave no usable action'; self.event('bad_json', task='step'); break
+                    msgs.append({'role': 'user', 'content': 'Reply with ONE JSON object: {"thought": "...", "action": "...", "args": {...}}'})
+                    continue
+                self.bad = 0
+                obs = self.do(act)
+                if obs is None: break
+                self.observe(msgs, obs)
+        except S.BudgetSpent as x:
+            status = f'stopped: {x}'
+        try: self.confirm()
+        except S.BudgetSpent: self.event('support_check_skipped')
+        try: rep = self.report(q)
+        except S.BudgetSpent: rep = f'# {q}\n\nTime budget ran out before the report.\n'
+        self.write(rep, status)
+        return status

@@ -1,0 +1,12 @@
+name = "example"
+kind = "onion"
+network = "tor"
+search_url = "http://exampleexampleexampleexampleexampleexampleexampleexample.onion/search?q={q}"
+enabled = false
+filtered = false
+# optional:
+# label = "verified"
+# max_age_days = 7
+# supports_params = ["pageno"]
+# static = false
+# session_cookies = false
