@@ -58,7 +58,7 @@
 ## D. Trust, Gate, Eval & CLI Polish (7–10 h)
 
 - [x] **MiroThinker-v1.5-30B + `llama-server b13526` CUDA 13.5** (search-trained `Qwen3-30B-A3B-Thinking-2507` MoE, 256K ctx): `llama-server` installed at `/mnt/shared/AI/tools/llama-b13526/`, launcher at `/mnt/shared/AI/models/run-mirothinker.sh`; `MiroThinker-v1.5-30B.i1-IQ4_XS.gguf` downloading to `/mnt/shared/AI/models/mirothinker-v1.5-30b/` (all strictly on `/mnt/shared`). *(Pending: finish download + add loopback-only `llama-server` check in `m4/engine_gate.py` + live comparison vs Qwen4.)*
-- [ ] **Flip `export_snapshots` on by default (capped)** — currently opt-in `--export-snapshots` (20 MiB cap). Waiting on Aman's decision.
+- [x] **Flip `export_snapshots` on by default (capped at 20 MiB)** — enabled by default in `deepscout/research.py` (`--no-export-snapshots` to opt out); verified live (`snapshot_verified: true`, 0 false refusals in `live-agt-20`).
 - [x] **Upgrade `eval/score.py`** (`quality_metrics()`: `unsupported_rate`, `unique_onion_pages`, `unique_onion_notes`, `multi_source_notes`, `citation_faithfulness`, `valid_turn_rate`) + **manual review scoring sheet** (`eval/review_sheet.py`, Markdown & CSV; tested in `tests/test_upgrades.py`).
 - [x] **Hybrid scout live Tor run (`live-hyb-20`)**: `gate OK`, **19 verified notes** (`15 web`, `4 onion` — official SecureDrop onion!), `snapshot_verified: true`, `exit_ip: 192.42.116.63`, `dossier_version: 2`, `stale_pages` flagged (`securedrop.org` `2021-01-01`), **185 s** total. Also fixed `snapshots.jsonl` export in `scout.py:write()` to use full SQLite `pages.body` so quotes crossing chunk boundaries never false-fail.
 - [x] **Scored `s6-v2-fixed-20261219`** (`q01–q08`): `plain` **53%** (20/38, `faith=0.70`), **`short` 78%** (25/32, **13 unique onion pages**, `unsup=0.16`, `faith=0.74`, 0 refused — up from `46%` → `61%` → `78%`).
@@ -86,7 +86,7 @@ Your direct input (not counted in engineering hours above):
 - [ ] Fill in `deepscout/blocklist.txt` (intentionally empty).
 - [ ] Review/finalize draft `deepscout/eval/answer_keys.json`.
 - [ ] Decisions / approvals:
-  - [ ] Snapshot export cap for `snapshots.jsonl` on by default
+  - [x] Snapshot export cap for `snapshots.jsonl` on by default (20 MiB cap, `--no-export-snapshots` to opt out)
   - [ ] Drop plaintext clear-web `http://` fallback over Tor (rely on Wayback CDX)
   - [ ] Clear-web pages that block Tor: allow over WARP inside Tor session? *(violates ADR 0012; default is keep strict separation)*
   - [ ] Lightpanda download for `js-fetch` Phase 2 (if you want JS fallback)
