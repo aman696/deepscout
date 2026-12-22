@@ -101,7 +101,7 @@ def verify_engine(port=8095):
     if not gp.is_file():
         alt = Path.home() / 'cachyos-replica' / 'm4' / 'engine_gate.py'
         gp = alt if alt.is_file() else gp
-    if not gp.is_file(): return True, ''
+    if not gp.is_file(): return False, f'engine gate not found ({gp}): run from cachyos-replica or set CACHY_REPO'   # fail closed
     spec = importlib.util.spec_from_file_location('engine_gate', gp)
     mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
     ok, detail = mod.verify_port(port)

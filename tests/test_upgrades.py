@@ -310,6 +310,11 @@ with tempfile.TemporaryDirectory() as td:
     # 15. verify_engine returns (bool, str) cleanly
     ok_ve, msg_ve = R.verify_engine(59999)
     check('phase0: verify_engine fails cleanly on unused port', (ok_ve is False) and isinstance(msg_ve, str) and bool(msg_ve), (ok_ve, msg_ve))
+    # ... and a missing gate file is a refusal, not a pass
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as empty, mock.patch.object(R, 'TOP', Path(empty)), mock.patch.object(R.Path, 'home', return_value=Path(empty)):
+        ok_ng, msg_ng = R.verify_engine(59999)
+    check('phase0: verify_engine refuses when the gate file is missing', ok_ng is False and 'not found' in msg_ng, (ok_ng, msg_ng))
 
 print('UPGRADES UNIT:', 'PASS' if ok_all else 'FAIL')
 sys.exit(0 if ok_all else 1)
