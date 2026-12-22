@@ -91,9 +91,12 @@ def run():
                     fetcher=lambda u, t: (_ for _ in ()).throw(OSError('down')) if 'vormweb' in u else scout_fetch(u, t),
                     engines=ENG)
     hc_res = sc_hc.check_engines()
+    n_before = len(sc_hc.searches)
+    sc_hc.search('onion', 'securedrop')
+    asked = [s['engine'] for s in sc_hc.searches[n_before:]]
     check('health: failing engine is marked dead and skipped in searches',
           not hc_res['vormweb']['ok'] and 'vormweb' in sc_hc.dead_engines and hc_res['ahmia']['ok']
-          and not sc_hc.search('onion', 'securedrop') or all(s['engine'] != 'vormweb' for s in sc_hc.searches), hc_res)
+          and 'ahmia' in asked and 'vormweb' not in asked, (hc_res, asked))
 
     # 13. Search-result quality upgrades: canon_url, source_tier/RRF, extract_page_date, Onion-Location queue, query params
     check('url: canon_url collapses www, scheme, tracking params, fragment and trailing slash',
