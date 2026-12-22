@@ -46,4 +46,4 @@ All three run in CI.
 The tests need Python 3.11+ only, no other packages. `research.py` needs cachyos-replica around it (set `CACHY_REPO` if deepscout is
 not checked out at `cachyos-replica/search`).
 
-Public to read, but not licensed: all rights stay with the owner.
+License: [MIT](LICENSE).
