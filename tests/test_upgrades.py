@@ -183,6 +183,25 @@ with tempfile.TemporaryDirectory() as td:
           hst == 'complete' and len(hs.notes) == 1 and any(e['kind'] == 'hybrid_breadth_done' for e in hs.events),
           (hst, hs.notes, hs.events))
 
+    # 8b. A picked page that fails: the next result is tried, and the depth phase is shown the unopened results
+    rows_f = [{'url': f'https://site{i}.example/a', 'title': f'Result {i}', 'snippet': 'whistleblower system', 'kind': 'web', 'label': '', 'engine': 'searxng', 'marked': False} for i in range(6)]
+    seen_f = []
+    def f_chat(msgs, max_tokens):
+        if 'Phase 1 (breadth)' in msgs[-1]['content']: seen_f.append(msgs[-1]['content'])
+        return h_chat(msgs, max_tokens)
+    def f_fetch(url, timeout):
+        if url == tried_f[0]: raise OSError('HTTP Error 429')
+        return h_fetch(url, timeout)
+    tried_f = ['']
+    hf = A.HybridScout({'question': 'What is SecureDrop?', 'network': 'tor', 'profile': 'plain', 'wayback_fallback': False}, td / 'hyb-f',
+                       chat=f_chat, fetcher=lambda u, t: (tried_f.__setitem__(0, tried_f[0] or u), f_fetch(u, t))[1],
+                       engines={'searxng': FakeEngine('searxng', 'web', rows_f)}, extras=FakeExtras())
+    hf.run()
+    check('hybrid: after a failed page the next result is read', len(hf.pages) == 1 and any(e['kind'] == 'fetch_failed' for e in hf.events), (list(hf.pages), hf.events))
+    unread = [c['url'] for c in hf.results.values() if c['url'] not in hf.pages]
+    check('hybrid: unopened results are listed for the depth phase, failed one left out',
+          bool(seen_f) and tried_f[0] not in seen_f[0] and sum(u in seen_f[0] for u in unread) == len(unread) - 1 and 'R3 (web)' in seen_f[0], seen_f[:1])
+
     # 10. Eval quality metrics & review sheet
     qm = SC.quality_metrics(
         [{'id': 1, 'kind': 'onion', 'page_sha256': sha, 'claim': 'x'}, {'id': 2, 'kind': 'web', 'page_sha256': 'b'*64, 'claim': 'y'}],

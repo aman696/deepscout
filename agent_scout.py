@@ -450,6 +450,14 @@ class HybridScout(AgentScout):
     """Two-phase research driver:
     1) Breadth phase (script scout): plans queries, searches engines in parallel, reads top pages across web & onion.
     2) Depth phase (agent scout): follows links, runs targeted `find` queries, and fills remaining gaps."""
+    def _until_read(self, picked):
+        """Yield each kind's candidates until its share of pages has been read."""
+        for share, cs in picked:
+            goal = len(self.pages) + share
+            for c in cs:
+                if len(self.pages) >= goal: break
+                yield c
+
     def run(self):
         q = self.job['question']; status = 'complete'; self.round = 1
         b = self.budget
@@ -465,20 +473,21 @@ class HybridScout(AgentScout):
             for od in getattr(self, 'discovered_onions', []):
                 if od['url'] not in self.pages: cands.append(od)
             cands = self.order(q, S.dedupe(cands))
-            for c in cands[:15]:
+            for c in [c for k in ('web', 'onion') for c in [x for x in cands if x['kind'] == k][:10]]:
                 rid = f'R{len(self.results) + 1}'; self.results[rid] = c
             breadth_cap = max(1, min(b['pages'] // 2, 4))
             kinds = [k for k in ('web', 'onion') if any(c['kind'] == k for c in cands)]
-            picked = []
+            picked = []; failed = set()
             for k in kinds:
                 kc = [c for c in cands if c['kind'] == k]
                 share = max(1, breadth_cap // max(1, len(kinds)))
-                picked += self.choose(q, kc, share)
-            for c in picked[:breadth_cap]:
+                first = self.choose(q, kc, share)
+                picked.append((share, first + [c for c in kc if c not in first][:3]))       # spares, for picks that fail to load
+            for c in self._until_read(picked):
                 if len(self.pages) >= breadth_cap: break
                 if c['url'] in self.pages or urlsplit(c['url']).hostname in self.blocked_hosts: continue
                 got = self.load(c)
-                if not got: continue
+                if not got: failed.add(c['url']); continue
                 page, text, doc = got
                 pid = f'P{len(self.opened) + 1}'
                 self.opened[pid] = dict(page=page, text=text, part=1)
@@ -494,12 +503,14 @@ class HybridScout(AgentScout):
             # Phase 2: depth (agent) with full context summary of what breadth already gathered.
             seed_notes = '\n'.join(f'[n{n["id"]}] {n["claim"]}' for n in self.notes[-20:]) or '(none yet)'
             seed_pages = '\n'.join(f'{pid}: {o["page"]["title"][:120]} ({o["page"]["url"][:140]})' for pid, o in self.opened.items()) or '(none)'
+            seed_results = '\n'.join(f'{rid} ({c["kind"]}) {c["title"][:80]} — {c["url"][:120]}' for rid, c in self.results.items()
+                                     if c['url'] not in self.pages and c['url'] not in failed) or '(none)'
             seed_links = '\n'.join(f'{lid} {c["title"][:80]} — {c["url"][:120]}' for lid, c in list(self.links.items())[:15]) or '(none)'
             lim = ', '.join(f'{b["queries"][k] - self.used[k]} {k}' for k in ('web', 'onion') if b['queries'][k] > self.used[k] and any(e.kind == k for e in self.engines.values())) or 'none left'
             msgs = [
                 {'role': 'system', 'content': SYSTEM},
                 {'role': 'user', 'content': (f'Research question:\n{q}\n\nPhase 1 (breadth) already read:\n{seed_pages}\n\n'
-                                             f'Verified notes so far:\n{seed_notes}\n\nDiscovered links:\n{seed_links}\n\n'
+                                             f'Verified notes so far:\n{seed_notes}\n\nSearch results not opened yet (open them by id):\n{seed_results}\n\nDiscovered links:\n{seed_links}\n\n'
                                              f'Remaining budget: {b["steps"]} steps, searches: {lim}, {b["pages"] - len(self.pages)} pages. '
                                              f'Follow promising links, search missing angles (or onion sources), and fill gaps.')}
             ]
