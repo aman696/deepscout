@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import agent_scout as A       # noqa: E402
+import engines as E           # noqa: E402
 import gate as G              # noqa: E402
 import research as R          # noqa: E402
 import scout as S             # noqa: E402
@@ -368,6 +369,100 @@ with tempfile.TemporaryDirectory() as td:
     with tempfile.TemporaryDirectory() as empty, mock.patch.object(R, 'TOP', Path(empty)), mock.patch.object(R.Path, 'home', return_value=Path(empty)):
         ok_ng, msg_ng = R.verify_engine(59999)
     check('phase0: verify_engine refuses when the gate file is missing', ok_ng is False and 'not found' in msg_ng, (ok_ng, msg_ng))
+
+    # 16. Paths: the parent repo keeps cachy.py in vm/ and the engine gate in vm/relay/; storage locations follow the environment
+    import contextlib, importlib.util, io
+    check('paths: cachy.py is taken from vm/', R.CACHY[-1] == str(R.TOP / 'vm' / 'cachy.py'), R.CACHY)
+    with tempfile.TemporaryDirectory() as fh, mock.patch.object(R, 'TOP', Path(fh) / 'none'), mock.patch.object(R.Path, 'home', return_value=Path(fh)):
+        gf = Path(fh) / 'cachyos-replica' / 'vm' / 'relay' / 'engine_gate.py'; gf.parent.mkdir(parents=True)
+        gf.write_text("def verify_port(port): return False, {'problems': [f'fallback gate saw {port}']}\n")
+        fb = R.verify_engine(59999)
+    check('paths: engine gate falls back to ~/cachyos-replica/vm/relay', fb == (False, 'fallback gate saw 59999'), fb)
+    def load_r(**kv):
+        with mock.patch.dict(os.environ, kv):
+            for k in ('CACHY_RESEARCH_HOME', 'CACHY_RESEARCH_JOBS', 'DEEPSCOUT_DEPS'):
+                if k not in kv: os.environ.pop(k, None)
+            sp_ = importlib.util.spec_from_file_location('research_env', ROOT / 'research.py'); m = importlib.util.module_from_spec(sp_); sp_.loader.exec_module(m)
+        return m
+    for nm, m in (('unset', load_r()), ('empty', load_r(CACHY_RESEARCH_HOME='', CACHY_RESEARCH_JOBS='', DEEPSCOUT_DEPS=''))):
+        check(f'env: {nm} variables give the defaults on /mnt/shared', [str(m.HOME), str(m.JOBS), str(m.DEPS)] ==
+              ['/mnt/shared/AI/vm/cachy-research', '/mnt/shared/AI/vm/cachy-research-jobs', '/mnt/shared/AI/vm/deepscout-deps'], (m.HOME, m.JOBS, m.DEPS))
+    m = load_r(CACHY_RESEARCH_HOME=str(td / 'eh'), CACHY_RESEARCH_JOBS=str(td / 'ej'), DEEPSCOUT_DEPS=str(td / 'ed'))
+    with mock.patch.object(m.Path, 'is_dir', return_value=False), mock.patch.object(m.Path, 'mkdir'):      # /mnt/shared not mounted
+        moved = m.env()['CACHY_HOME']
+        with mock.patch.object(m, 'JOBS', Path('/mnt/shared/AI/vm/cachy-research-jobs')):
+            try: m.env(); half = 'allowed'
+            except m.ResearchError as e: half = str(e)
+    check('env: overrides are used, and need no /mnt/shared when both folders are elsewhere', moved == str(td / 'eh') and (m.JOBS, m.DEPS) == (td / 'ej', td / 'ed'), moved)
+    check('env: a folder still on an unmounted /mnt/shared is refused', 'not mounted' in half, half)
+
+    # 17. Per-engine health counters (scout side)
+    he = lambda c: urllib.error.HTTPError('http://e/', c, 'x', {}, None)
+    got = [E.outcome(x) for x in (None, TimeoutError('t'), urllib.error.URLError(TimeoutError('t')), urllib.error.URLError('refused'), he(503), ConnectionResetError(), KeyError('k'), E.PageError('p'))]
+    check('health: outcomes are sorted into the four counters', got == ['ok', 'timeout', 'timeout', 'http_err', 'http_err', 'http_err', 'parse_err', 'parse_err'], got)
+    real, _ = E.load(ROOT / 'engines')
+    def answer(eng, page):
+        try: return real[eng].search(lambda u: page, 'q')
+        except E.PageError as x: return str(x)
+    check('health: a valid empty list is fine; a page that is not results is an error',
+          [answer('searxng', '{"results": []}'), answer('searxng', '<html>busy</html>'), answer('torgol', '<html><body>No results</body></html>'), answer('torgol', '')]
+          == [[], 'answer is not JSON', [], 'answer is not HTML'])
+    replies = {'searxng': ['{"results": []}', '{"results": []}', '<html>', TimeoutError('t')], 'torgol': [he(502), S.BudgetSpent('time budget')]}
+    def feed(url, timeout):
+        r = replies['searxng' if 'searxng' in url else 'torgol'].pop(0)
+        if isinstance(r, Exception): raise r
+        return r, 'text/html', len(r)
+    sh = S.Scout({'question': 'q', 'network': 'tor', 'profile': 'short'}, td / 'health', chat=lambda *a: ('{}', 1, 1), fetcher=feed,
+                 engines={k: real[k] for k in ('searxng', 'torgol')}, extras=FakeExtras())
+    sh.search('web', 'one'); sh.search('web', 'two'); sh.search('web', 'three', params={'pageno': 2})
+    sh.search('onion', 'one')
+    try: sh.search('onion', 'two'); spent = False
+    except S.BudgetSpent: spent = True
+    sh.write('# r', 'complete'); hr = json.loads((td / 'health' / 'run.json').read_text())['engine_health']
+    check('health: run.json counts every request (page 2 too), not a spent budget', spent and hr ==
+          {'searxng': {'ok': 2, 'timeout': 1, 'http_err': 0, 'parse_err': 1}, 'torgol': {'ok': 0, 'timeout': 0, 'http_err': 1, 'parse_err': 0}}, hr)
+    replies['torgol'] = [TimeoutError('t')]; replies['searxng'] = ['{"results": []}']
+    sp2 = S.Scout({'question': 'q', 'network': 'tor', 'profile': 'short'}, td / 'health2', chat=lambda *a: ('{}', 1, 1), fetcher=feed,
+                  engines={k: real[k] for k in ('searxng', 'torgol')}, extras=FakeExtras())
+    sp2.check_engines()
+    check('health: the start probe is counted', sp2.engine_health['torgol']['timeout'] == 1 and sp2.engine_health['searxng']['ok'] == 1, sp2.engine_health)
+
+    # 18. Health data at the gate: hostile until proven otherwise
+    def gated(name, **run):
+        raw = td / name / 'out'; raw.mkdir(parents=True)
+        for f in ('dossier.jsonl', 'snapshots.jsonl'): (raw / f).write_text('')
+        (raw / 'run.json').write_text(json.dumps(dict(question='q', **run)))
+        return G.gate(raw), (td / name / 'gate.md').read_text()
+    gr, gm = gated('h-good', engine_health={'searxng': {'ok': 4, 'timeout': 0, 'http_err': 0, 'parse_err': 0}, 'ahmia': {'ok': 2, 'timeout': 1, 'http_err': 0, 'parse_err': 0}})
+    check('gate: engine health in gate.json and on one line of gate.md', gr['ok'] and '\n- engines: ahmia 2 ok, 1 timeout; searxng 4 ok\n' in gm and gr['engine_health']['ahmia']['timeout'] == 1, gm[:900])
+    gr, gm = gated('h-old')
+    check('gate: an old run.json without health still passes', gr['ok'] and gr['engine_health'] == {} and 'engines:' not in gm)
+    evil = '![x](http://198.51.100.7/a.png)'
+    gr, gm = gated('h-evil', engine_health={
+        'searxng': {'ok': 3, 'timeout': -1, 'http_err': 10**30, 'parse_err': True, evil: 1, 'pwned': 9}, evil: {'ok': 7}, 'nosuch': {'ok': 7}, '../ahmia': {'ok': 7},
+        'ahmia': {'ok': '5', 'timeout': 1.5, 'http_err': [1], 'parse_err': None}, 'tor66': evil, 'danex': [1], 'vormweb': None, 'torgol': {'ok': G.HEALTH_MAX + 1, 'timeout': G.HEALTH_MAX}})
+    check('gate: hostile health data is dropped without failing the gate', gr['ok'] and gr['engine_health'] == {'searxng': {'ok': 3}, 'torgol': {'timeout': G.HEALTH_MAX}}, gr['engine_health'])
+    check('gate: no guest string reaches gate.md or gate.json', not any(w in gm + json.dumps(gr) for w in ('198.51.100.7', 'nosuch', 'pwned')) and '- engines: searxng 3 ok; torgol 10000 timeout\n' in gm)
+    junk = [gated(f'h-junk{i}', engine_health=v) for i, v in enumerate(([], 'x', 5, None, True, [{'searxng': {'ok': 1}}], {}))]
+    check('gate: health of the wrong type is ignored', all(r['ok'] and r['engine_health'] == {} and 'engines:' not in t for r, t in junk))
+    gr, gm = gated('h-ansi', engine_health={'\x1b[31msearxng': {'ok': 1}, 'ahmia': {'ok': 1, '\x1b]0;pwn\x07': 1}})
+    check('gate: ANSI in a health name is never shown, and run.json is still refused for it', not gr['ok'] and '\x1b' not in gm and 'pwn' not in gm and gr['engine_health'] == {'ahmia': {'ok': 1}}, gr['engine_health'])
+
+    # 19. cachy-research prints the same line on stderr, from the gate's cleaned copy
+    def fake_vm(*args, timeout=600, check=True):
+        if args[0] == 'export':
+            d = Path(args[args.index('--out') + 1]) / 'out'; d.mkdir(parents=True)
+            for f in ('dossier.jsonl', 'snapshots.jsonl'): (d / f).write_text('')
+            (d / 'run.json').write_text(json.dumps({'question': 'q', 'engine_health': {'searxng': {'ok': 4}, 'ahmia': {'ok': 2, 'timeout': 1}, evil: {'ok': 1}}}))
+        return R.sp.CompletedProcess(args, 0, 'run.json\n' if args[0] == 'exec' else '', '')
+    import signal
+    old = {sg: signal.getsignal(sg) for sg in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+    err = io.StringIO()
+    with mock.patch.multiple(R, JOBS=td / 'rjobs', cachy=fake_vm, qwen_up=lambda: True, verify_engine=lambda port=8095: (True, ''), state=lambda n: 'running' if n == 'searxng' else None), \
+            contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+        rc = R.main(['run', 'health', 'q', '--extras', 'off'])
+    for sg, h in old.items(): signal.signal(sg, h)
+    check('research: one engines line on stderr', rc == 0 and err.getvalue().count('engines:') == 1 and 'cachy-research: engines: ahmia 2 ok, 1 timeout; searxng 4 ok\n' in err.getvalue() and '198.51' not in err.getvalue(), err.getvalue())
 
 print('UPGRADES UNIT:', 'PASS' if ok_all else 'FAIL')
 sys.exit(0 if ok_all else 1)

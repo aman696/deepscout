@@ -1,6 +1,6 @@
 """cachy-research: scout -> gate -> (Aman approves) -> no-network builder.
 
-  cachy-research searxng start|stop|status        the SearXNG VM (install once: see docs/research/deep-search.md)
+  cachy-research searxng start|stop|status        the SearXNG VM (install once: searxng/install.sh)
   cachy-research run NAME "question" [--net tor|internet] [--profile plain|short|deep] [--driver script|agent] [--extras on|off] [--engines a,b] [--keep]
   cachy-research approve NAME                      after reading jobs/NAME/gate.md
   cachy-research build NAME                        creates builder-NAME (network = "none") with the approved dossier
@@ -14,9 +14,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TOP = Path(os.environ.get('CACHY_REPO', HERE.parent))      # deepscout sits at search/ inside cachyos-replica (git submodule)
-CACHY = [sys.executable, '-I', '-B', str(TOP / 'm5' / 'cachy.py')]
-HOME = Path(os.environ.get('CACHY_RESEARCH_HOME', '/mnt/shared/AI/vm/cachy-research'))
-JOBS = Path(os.environ.get('CACHY_RESEARCH_JOBS', '/mnt/shared/AI/vm/cachy-research-jobs'))
+CACHY = [sys.executable, '-I', '-B', str(TOP / 'vm' / 'cachy.py')]
+HOME = Path(os.environ.get('CACHY_RESEARCH_HOME') or '/mnt/shared/AI/vm/cachy-research')
+JOBS = Path(os.environ.get('CACHY_RESEARCH_JOBS') or '/mnt/shared/AI/vm/cachy-research-jobs')
 BASE = os.environ.get('CACHY_RESEARCH_BASE', 'base-20261216-node')
 PI = 'pi-0.73.1'
 NAME_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,15}')
@@ -27,7 +27,7 @@ def check_name(name):
     if not NAME_RE.fullmatch(str(name)): raise ResearchError('NAME must match [a-z0-9][a-z0-9-]{0,15}')
     return name
 SCOUT_FILES = ['scout.py', 'agent_scout.py', 'engines.py', 'minidom.py', 'blocklist.txt', 'extras.py', 'sources.toml']
-DEPS = Path(os.environ.get('DEEPSCOUT_DEPS', '/mnt/shared/AI/vm/deepscout-deps'))   # big files on the shared drive
+DEPS = Path(os.environ.get('DEEPSCOUT_DEPS') or '/mnt/shared/AI/vm/deepscout-deps')   # big files on the shared drive
 DEPS_LOCK = HERE / 'deps' / 'deps.lock'                                            # their hashes, on the Linux disk
 DEPS_MODEL = 'minilm-l6'           # bge-m3 (561 MB) is over the 64 MiB import cap per file; it needs its own disk image
 EXPORTS = ['dossier.jsonl', 'searches.jsonl', 'pages.jsonl', 'report.md', 'run.json', 'transcript.jsonl', 'snapshots.jsonl']
@@ -60,7 +60,7 @@ def stage_extras(stage, include_model=True):
 
 
 def env():
-    if not Path('/mnt/shared/AI/vm').is_dir(): raise ResearchError('/mnt/shared is not mounted (no fallback to the Linux disk)')
+    if any(p.is_relative_to('/mnt/shared') for p in (HOME, JOBS)) and not Path('/mnt/shared/AI/vm').is_dir(): raise ResearchError('/mnt/shared is not mounted (no fallback to the Linux disk)')
     HOME.mkdir(parents=True, exist_ok=True); JOBS.mkdir(parents=True, exist_ok=True)
     return dict(os.environ, CACHY_HOME=str(HOME))
 
@@ -97,9 +97,9 @@ def qwen_up():
 
 def verify_engine(port=8095):
     """Run cachy's engine gate before booting a scout VM so misconfigured servers (e.g. missing --no-web) fail fast."""
-    gp = TOP / 'm4' / 'engine_gate.py'
+    gp = TOP / 'vm' / 'relay' / 'engine_gate.py'
     if not gp.is_file():
-        alt = Path.home() / 'cachyos-replica' / 'm4' / 'engine_gate.py'
+        alt = Path.home() / 'cachyos-replica' / 'vm' / 'relay' / 'engine_gate.py'
         gp = alt if alt.is_file() else gp
     if not gp.is_file(): return False, f'engine gate not found ({gp}): run from cachyos-replica or set CACHY_REPO'   # fail closed
     spec = importlib.util.spec_from_file_location('engine_gate', gp)
@@ -113,7 +113,7 @@ def verify_engine(port=8095):
 # ---------------------------------------------------------------- SearXNG VM
 def searxng(action):
     st = state('searxng')
-    if st is None: raise ResearchError('no searxng session: install it first (docs/research/deep-search.md, "Install SearXNG")')
+    if st is None: raise ResearchError('no searxng session: install it first (searxng/install.sh)')
     if action == 'status': print(f'searxng: {st}'); return st
     if action == 'start' and st != 'running': cachy('start', 'searxng', timeout=300)
     if action == 'stop' and st == 'running': cachy('stop', 'searxng', timeout=300)
@@ -181,6 +181,7 @@ def run(a):
         signal.signal(signal.SIGINT, signal.default_int_handler)
     res = G.gate(job / 'export' / 'out', job / 'clean', require_snapshots=not getattr(a, 'no_export_snapshots', False),
                  minicheck=getattr(a, 'minicheck', False))
+    if G.health_line(res['engine_health']): print(f'cachy-research: {G.health_line(res["engine_health"])}', file=sys.stderr)
     res['wall_s'] = round(time.monotonic() - t0, 1)
     (job / 'gate.json').write_text(json.dumps(res, indent=1))
     print(f'{a.name}: gate {"OK" if res["ok"] else "PROBLEMS"}; {res["notes"]} verified note(s) from {len(res["sites"])} site(s); '
@@ -217,7 +218,7 @@ def build(a):
                  f'network = "none"\n[import]\nfiles = {json.dumps([str(appr / f) for f in rec])}\nto = "/workspace/dossier"\n')
     cachy('create', str(m))
     print(f'{sess} created: no network; the approved dossier is at /workspace/dossier.\n'
-          f'  CACHY_HOME={HOME} bin/cachy-dev start {sess} --attach   then run pi-agent inside')
+          f'  CACHY_HOME={HOME} bin/cachy start {sess} --attach   then run pi-agent inside')
 
 
 def show(a):

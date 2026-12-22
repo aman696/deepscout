@@ -11,7 +11,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_DEPS_LOCK = HERE / 'deps' / 'deps.lock'
-DEFAULT_MODEL_DIR = Path(os.environ.get('DEEPSCOUT_MINICHECK_DIR', '/mnt/shared/AI/vm/deepscout-deps/models/minicheck-ft5'))
+DEFAULT_MODEL_DIR = Path(os.environ.get('DEEPSCOUT_MINICHECK_DIR') or Path(os.environ.get('DEEPSCOUT_DEPS') or '/mnt/shared/AI/vm/deepscout-deps') / 'models' / 'minicheck-ft5')
 LOCK_PREFIX = 'models/minicheck-ft5/'
 THRESHOLD = 0.5
 CANDIDATE_PYTHONS = (

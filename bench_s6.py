@@ -6,7 +6,7 @@ For each question and profile it runs `cachy-research run` (one throwaway scout 
 results: verified notes, distinct sites, onion vs web notes, quotes the scout rejected as not verbatim, notes refused by
 the gate, Qwen calls/tokens, wall time. Qwen must be running. Resumable: finished runs are skipped.
 """
-import json, signal, statistics, subprocess as sp, sys, time
+import json, os, signal, statistics, subprocess as sp, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -32,7 +32,7 @@ for i, q in enumerate(qs, 1):
         for sg in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT): signal.signal(sg, _fwd)
         so, se = child.communicate()          # not `out`: that names the results folder
         r = sp.CompletedProcess(child.args, child.returncode, so, se)
-        gate_f = Path('/mnt/shared/AI/vm/cachy-research-jobs') / name / 'gate.json'
+        gate_f = Path(os.environ.get('CACHY_RESEARCH_JOBS') or '/mnt/shared/AI/vm/cachy-research-jobs') / name / 'gate.json'
         g = json.loads(gate_f.read_text()) if gate_f.exists() else {}
         run = g.get('run', {})
         results[key] = dict(question=q, profile=prof, job=name, rc=r.returncode, wall_s=round(time.monotonic() - t0, 1),

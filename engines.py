@@ -11,9 +11,11 @@ Each engine is a folder search/engines/<name>/ with:
 Adding a new engine = adding a folder; nothing else changes. The scout calls Engine.search(fetch, query); results are
 validated here (http/https URLs only, length caps, known labels) whatever the plug-in returns.
 """
-import importlib.util, time, re, tomllib
+import http.client, importlib.util, json, time, re, tomllib
 from pathlib import Path
 from urllib.parse import quote_plus, urlencode, urlsplit
+
+import minidom
 
 NOW = None       # tests pin the clock here (epoch seconds)
 KEYS = {'name', 'description', 'kind', 'network', 'search_url', 'home_url', 'max_results', 'skip_labels', 'mark_labels',
@@ -24,9 +26,21 @@ KINDS = {'web', 'onion'}
 NETWORKS = {'service', 'warp', 'tor'}
 LABELS = {'', 'verified', 'warning', 'unverified', 'risky'}
 NAME_RE = re.compile(r'[a-z][a-z0-9_-]{0,23}')
+HEALTH = ('ok', 'timeout', 'http_err', 'parse_err')      # per-engine counters in run.json; gate.py accepts only these
 
 
 class EngineError(Exception): pass
+
+
+class PageError(EngineError): pass                       # the engine answered, but not with a results page
+
+
+def outcome(err):
+    """HEALTH counter for one Engine.search call: err is the exception it raised, or None."""
+    if err is None: return 'ok'
+    if isinstance(err, TimeoutError) or isinstance(getattr(err, 'reason', None), TimeoutError): return 'timeout'
+    if isinstance(err, (http.client.HTTPException, OSError)): return 'http_err'      # URLError and HTTPError are OSErrors
+    return 'parse_err'
 
 
 class Engine:
@@ -83,6 +97,13 @@ class Engine:
                 if lang: out[k] = lang
         return out
 
+    def _check_page(self, page):
+        """No results: an honest "nothing found", or not a results page at all (not JSON from a JSON engine, no HTML tags)?"""
+        if getattr(self.mod, 'json', None) is json:      # the plug-in reads JSON
+            try: json.loads(page)
+            except ValueError: raise PageError('answer is not JSON') from None
+        elif not any(isinstance(c, minidom.Node) for c in minidom.parse(page).children): raise PageError('answer is not HTML')
+
     def search(self, fetch, query, params=None):
         extra = {}
         if callable(getattr(self.mod, 'prepare', None)): extra = dict(self.mod.prepare(fetch, self.cfg) or {})
@@ -96,7 +117,9 @@ class Engine:
         else:
             url = self.cfg['search_url'].replace('{q}', quote_plus(query))
             if extra: url += ('&' if '?' in url else '?') + urlencode(extra)
-            raw = self.mod.parse(fetch(url), self.cfg) or []
+            page = fetch(url)
+            raw = self.mod.parse(page, self.cfg) or []
+        if not raw: self._check_page(page)
         out, seen = [], set()
         for r in raw:
             if not isinstance(r, dict): continue

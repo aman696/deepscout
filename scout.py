@@ -314,7 +314,7 @@ class Scout:
         self.pool = ThreadPoolExecutor(max_workers=PREFETCH, thread_name_prefix='page'); self.inflight = {}
         self.timing = {'model_s': 0.0, 'net_wait_s': 0.0}   # where the run's time goes: Qwen vs waiting for Tor/WARP
         self.extras = extras if extras is not None else X.Extras(HERE / 'deps')
-        self.cleaned = 0; self.dead_engines = set(); self.seen_simhashes = {}; self.mirrors_skipped = 0
+        self.cleaned = 0; self.dead_engines = set(); self.engine_health = {}; self.seen_simhashes = {}; self.mirrors_skipped = 0
         self.wayback_used = 0; self.archived_pages = 0; self.exit_ip = ''; self._onion_locs = {}
         self.outcome = {}; self.unread = []                   # what became of each result; matching ones never read
         self.t0 = clock(); self.bytes = 0; self.tokens = {'prompt': 0, 'completion': 0}; self.calls = 0
@@ -443,6 +443,15 @@ class Scout:
             adj.append(rrf + bonus)
         return [c for _, c in sorted(zip(adj, top), key=lambda z: -z[0])] + rest
 
+    def _ask_engine(self, e, query, params=None):
+        """One request to one engine, counted in engine_health (probes and page 2 too; a spent budget is not the engine's fault)."""
+        err = None
+        try: return e.search(self.fetch, query, params=params) if params else e.search(self.fetch, query)
+        except Exception as x: err = x; raise
+        finally:
+            if not isinstance(err, BudgetSpent):
+                with self.lock: self.engine_health.setdefault(e.name, dict.fromkeys(E.HEALTH, 0))[E.outcome(err)] += 1
+
     def check_engines(self, probe='securedrop'):
         """Optional pre-run probe: skip engines that error out on a benign query.
         Only probes kinds that the job budget can actually use (avoids unnecessary Tor circuits on plain runs)."""
@@ -451,7 +460,7 @@ class Scout:
         if not active: return {}
         def one(e):
             t = self.clock()
-            try: res = e.search(self.fetch, probe); return e.name, len(res), None, round(self.clock() - t, 1)
+            try: res = self._ask_engine(e, probe); return e.name, len(res), None, round(self.clock() - t, 1)
             except Exception as x: return e.name, 0, f'{x.__class__.__name__}: {str(x)[:160]}', round(self.clock() - t, 1)
         with ThreadPoolExecutor(max_workers=len(active), thread_name_prefix='health') as pool:
             rows = list(pool.map(one, active))
@@ -470,13 +479,13 @@ class Scout:
         def one(e):                                   # runs in a thread: one engine, one query
             t = self.clock()
             try:
-                res = e.search(self.fetch, query, params=params) if params else e.search(self.fetch, query)
+                res = self._ask_engine(e, query, params)
                 # Auto page-2 fallback when page 1 returned fewer than 4 hits on a pageno-capable engine.
                 if (len(res) < 4 and 'pageno' in (e.cfg.get('supports_params') or ())
                         and not (params and params.get('pageno')) and self.job.get('auto_page2', True)):
                     p2 = dict(params or {}, pageno=2)
                     try:
-                        more = e.search(self.fetch, query, params=p2)
+                        more = self._ask_engine(e, query, p2)
                         seen_u = {r['url'] for r in res}
                         res = res + [r for r in more if r['url'] not in seen_u]
                     except BudgetSpent: raise
@@ -1013,7 +1022,7 @@ class Scout:
                    budget=self.budget, rounds=self.round, used_queries=self.used, pages=len(self.pages), notes=len(self.notes),
                    rejected_quotes=self.rejected_quotes, unsupported_notes=self.unsupported, mbytes=round(self.bytes / 2**20, 2), model_calls=self.calls,
                    tokens=self.tokens, seconds=round(self.clock() - self.t0, 1), engines=sorted(self.engines),
-                   engine_errors=self.engine_errors, events=self.events, blocked_hosts=sorted(self.blocked_hosts),
+                   engine_errors=self.engine_errors, engine_health=self.engine_health, events=self.events, blocked_hosts=sorted(self.blocked_hosts),
                    blocked_by_category=self.blocked_counts, blocklist_rules=len(BLOCKLIST),
                    timing=dict(model_s=round(self.timing['model_s'], 1), net_wait_s=round(self.timing['net_wait_s'], 1),
                                other_s=round(max(0.0, self.clock() - self.t0 - self.timing['model_s'] - self.timing['net_wait_s']), 1)),

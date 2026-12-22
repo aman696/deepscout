@@ -51,8 +51,8 @@ deep = 4 rounds, 12 web + 8 onion queries, 60 pages, 45 min.
 | `eval/questions.json`, `eval/answer_keys.json`, `eval/score.py` | 20 questions; DRAFT answer keys; coverage scorer |
 | `bench_s6.py` | evaluation runner (plain/short × N questions, resumable) |
 | `searxng/` | SearXNG VM install/start (it runs on WARP; the scout reaches it as `searxng.cachy:80`) |
-| `tests/test_search.py` | 171 checks, no network, no VM; `python3 -I -B tests/test_search.py` |
-| `tests/test_upgrades.py` | 32 checks for the Search+ upgrades and gate hardening |
+| `tests/test_search.py` | 170 checks, no network, no VM; `python3 -I -B tests/test_search.py` |
+| `tests/test_upgrades.py` | 70 checks for the Search+ upgrades, gate hardening, paths and engine health |
 | `lint.sh` | ruff (pyflakes) + shellcheck; runs in CI with both test files |
 
 ## Engines
@@ -65,6 +65,10 @@ deep = 4 rounds, 12 web + 8 onion queries, 60 pages, 45 min.
 | tor66 | onion | no | best of the new three (real SecureDrop results) |
 | onionland | onion | no | ads (`sponsored-text`) skipped |
 | excavator | onion | no | click-through links need **session cookies** (`session_cookies = true`, own host only, one run); redirect followed to the real address |
+
+Per-engine health: `run.json` has `engine_health`, `{engine: {ok, timeout, http_err, parse_err}}`, one count per request
+(start probe and page 2 included). `gate.py` keeps only its own engine names, those four keys and whole numbers up to
+10,000, and shows one `engines: …` line in gate.md; `cachy-research run` prints the same line on stderr.
 
 Checked and rejected 2026-12-19: Torch (blank/clone addresses, spam results), Haystak (no results without JS),
 TorDex (now a directory), DuckDuckGo/Brave onions (clear-web results only). Addresses were verified live from a Tor

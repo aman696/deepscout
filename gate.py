@@ -30,11 +30,14 @@ NOTE_KEYS = {'id': int, 'claim': str, 'quote': str, 'url': str, 'title': str, 'p
              'label': str, 'net': str, 'round': int, 'verified': bool}
 OPTIONAL_NOTE_KEYS = {'published': str, 'lang': str, 'translation': str, 'tier': str}
 STALE_YEARS = 2
+ENGINES = sorted(p.parent.name for p in (Path(__file__).resolve().parent / 'engines').glob('*/engine.toml'))   # the host's plug-ins
+HEALTH_MAX = 10_000        # far above any real run
 ISO_FETCHED_RE = re.compile(r'^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?$')
 ZW_STRIP = re.compile(r'[\u200b-\u200f\u00ad\ufeff]')
 # The content stop-list is enforced here too: the scout VM is untrusted, so its own filter is not enough.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scout import LEGAL_TERM, blocked, norm    # noqa: E402  (host copies of scout.py and blocklist.txt, not the VM's)
+from engines import HEALTH                     # noqa: E402
 CAPS = {'claim': 2000, 'quote': 4000, 'url': 2000, 'title': 300, 'fetched': 32, 'published': 32, 'lang': 16, 'translation': 2000, 'tier': 24}
 _SRC = Path(__file__).resolve().parent / 'sources.toml'
 SOURCES = tomllib.loads(_SRC.read_text()) if _SRC.exists() else {}
@@ -298,6 +301,7 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
     tags = {urlsplit(n['url']).hostname: source_tag(n['url'], n['label']) for n in notes}
     confirmed = cross_check(notes)
     res['unread'] = clean_unread(run.get('unread'))
+    res['engine_health'] = clean_health(run.get('engine_health'))
     contradictions = find_contradictions(notes)
     checks = report_check(report, notes, run.get('question', '')) if report else []
     res.update(notes=len(notes), refused_notes=sum(1 for r in res['refused'] if r['file'] == 'dossier.jsonl'),
@@ -333,6 +337,23 @@ def clean_unread(rows):
         if text_problem(u['title']) or CTRL.search(u['url']) or blocked(u['title'] + ' ' + u['url'], u['url']): continue
         out.append({k: u[k] for k in ('title', 'url', 'kind', 'why')})
     return out[:10]
+
+
+def clean_health(h):
+    """Per-engine counters from the scout: the host's own engine names and counter names only, whole numbers 0..HEALTH_MAX.
+    Anything else is dropped; no string from the VM is ever copied. Old runs have none."""
+    out = {}
+    for name in ENGINES if isinstance(h, dict) else []:
+        c = h.get(name)
+        got = {k: c[k] for k in HEALTH if type(c.get(k)) is int and 0 <= c[k] <= HEALTH_MAX} if isinstance(c, dict) else {}
+        if got: out[name] = got
+    return out
+
+
+def health_line(h):
+    """'engines: ahmia 2 ok, 1 timeout; searxng 4 ok' from clean_health() output; '' when there is nothing to say."""
+    parts = [f'{n} ' + ', '.join(f'{v} {k}' for k, v in c.items() if v) for n, c in h.items() if any(c.values())]
+    return 'engines: ' + '; '.join(parts) if parts else ''
 
 
 def _defang_urls(t):
@@ -384,6 +405,7 @@ def render(res, notes, report):
     if res.get('contradictions'): L.append(f'- Possible contradictions: {len(res["contradictions"])} pair(s) (see below)')
     if res['report_check']: L.append(f'- Report check: {len(res["report_check"])} sentence(s) to look at (see below)')
     if r.get('engine_errors') or r.get('blocked_hosts'): L.append(f'- Engine errors: {safe(r.get("engine_errors"))}; blocked sites: {safe(r.get("blocked_hosts"))}')
+    if health_line(res['engine_health']): L.append('- ' + health_line(res['engine_health']))
     if res['unexpected']: L.append(f'- Unexpected files (refused): {safe(res["unexpected"])}')
     L += ['', '## Sources', ''] + [f'- {code(h)} [{safe(res["source_tags"].get(h, "unknown"))}]: {c} note(s)' for h, c in res['sites'].items()]
     if res['refused']: L += ['', '## Refused', ''] + [f'- {safe(x["file"])}{":" + str(x["line"]) if "line" in x else ""}: {safe(x["why"])}' for x in res['refused'][:100]]

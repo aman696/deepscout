@@ -3,7 +3,7 @@
   python3 eval/score.py RESULTS_DIR [--jobs DIR]     RESULTS_DIR = a bench_s6 output folder (results.json)
 Prints a table per question and profile and writes score.json next to results.json.
 """
-import json, re, sys
+import json, os, re, sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -56,7 +56,7 @@ def quality_metrics(notes, gate_json=None, run_json=None):
 
 
 def main(argv):
-    res_dir = Path(argv[0]); jobs = Path(argv[argv.index('--jobs') + 1]) if '--jobs' in argv else Path('/mnt/shared/AI/vm/cachy-research-jobs')
+    res_dir = Path(argv[0]); jobs = Path(argv[argv.index('--jobs') + 1]) if '--jobs' in argv else Path(os.environ.get('CACHY_RESEARCH_JOBS') or '/mnt/shared/AI/vm/cachy-research-jobs')
     results = json.loads((res_dir / 'results.json').read_text())
     out, rows = {}, []
     for key, r in sorted(results.items()):
