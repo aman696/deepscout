@@ -1,6 +1,6 @@
 # deepscout
 
-Private deep-search engine for Aman's agent VMs: surface web (SearXNG over WARP) and onion sites (Tor), with
+Deep-search engine for Aman's agent VMs: surface web (SearXNG over WARP) and onion sites (Tor), with
 every note checked against a word-for-word quote and every run re-checked on the host before anything uses it.
 
 Used by [cachyos-replica](https://github.com/aman696/cachyos-replica) as a git submodule at `search/`, and meant to
@@ -46,4 +46,4 @@ All three run in CI.
 The tests need Python 3.11+ only, no other packages. `research.py` needs cachyos-replica around it (set `CACHY_REPO` if deepscout is
 not checked out at `cachyos-replica/search`).
 
-Not licensed for public use; private repository.
+Public to read, but not licensed: all rights stay with the owner.

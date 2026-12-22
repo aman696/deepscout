@@ -10,7 +10,7 @@ and keeps only **notes whose quote is copied word for word from the page**. It r
 no execution power. Everything it brings back is re-checked on the host by `gate.py` before anyone uses it.
 
 Pi is only the current harness. Aman will build **his own harness** and put this engine inside it, which is why the
-engine lives in its own private repo and should stay harness-independent (see `docs/search-v2-plan.md`).
+engine lives in its own repo and should stay harness-independent (see `docs/search-v2-plan.md`).
 
 ## The pipeline
 
@@ -96,7 +96,7 @@ VM; many lists online are full of clones.
 
 ## Decisions and reasons
 
-- Separate private repo, submodule in cachy (2026-12-19): it is its own project; cachy's CI skips its tests because
+- Separate repo (public since 2026-12-22), submodule in cachy (2026-12-19): it is its own project; cachy's CI skips its tests because
   it cannot read a second private repo without a token (on purpose: no tokens).
 - Block-list empty: Aman writes it. Do not fill it in yourself.
 - Cleaner used only when it keeps ≥30% of a page's text: trafilatura dropped the SecureDrop directory's list.
