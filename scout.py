@@ -12,6 +12,7 @@ Usage (in the guest): python3 scout.py JOB.json OUTDIR
 """
 import hashlib, http.cookiejar, json, os, re, sqlite3, ssl, sys, threading, time, tomllib, urllib.error, urllib.request, zlib
 from concurrent.futures import ThreadPoolExecutor
+from itertools import zip_longest
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
@@ -315,6 +316,7 @@ class Scout:
         self.extras = extras if extras is not None else X.Extras(HERE / 'deps')
         self.cleaned = 0; self.dead_engines = set(); self.seen_simhashes = {}; self.mirrors_skipped = 0
         self.wayback_used = 0; self.archived_pages = 0; self.exit_ip = ''; self._onion_locs = {}
+        self.outcome = {}; self.unread = []                   # what became of each result; matching ones never read
         self.t0 = clock(); self.bytes = 0; self.tokens = {'prompt': 0, 'completion': 0}; self.calls = 0
         self.used = {'web': 0, 'onion': 0}; self.pages = {}; self.notes = []; self.searches = []; self.round = 0
         self.blocked_hosts = set(); self.events = []; self.rejected_quotes = 0; self.unsupported = 0; self.blocked_counts = {}
@@ -415,6 +417,10 @@ class Scout:
 
     def order(self, question, cands):
         """Rank candidates with RRF + authority tier (sources.toml) + multi-engine consensus + cross-encoder."""
+        kinds = list(dict.fromkeys(c['kind'] for c in cands))
+        if len(kinds) > 1:                             # web and onion results each get their own places in the reranker
+            lists = [self.order(question, [c for c in cands if c['kind'] == k]) for k in kinds]
+            return [c for row in zip_longest(*lists) for c in row if c]
         base = rank(question, cands)
         rr = self.extras.rr if self.extras else None
         if not rr or len(base) < 2: return base
@@ -429,7 +435,7 @@ class Scout:
         rr_rank = {i: r for r, i in enumerate(rr_order)}
         adj = []
         for i, c in enumerate(top):
-            tier = source_tier(c['url'], c.get('label', ''))
+            tier = topic_tier(question, c)
             rrf = (2.0 / (20 + rr_rank[i])) + (0.4 / (20 + i))
             bonus = (0.015 * TIER_BOOST.get(tier, 0.0)
                      + 0.01 * (c.get('consensus', 1) - 1)
@@ -700,7 +706,7 @@ class Scout:
 
     def load(self, cand):
         """Fetch and parse one page (onion https -> http retry). Returns (page, text, doc) or None; logs why it failed."""
-        url = cand['url']
+        url = cand['url']; self.outcome[url] = 'skipped'
         tries = [url]
         sp = urlsplit(url); onion = (sp.hostname or '').endswith('.onion')
         if sp.scheme == 'https' and onion:
@@ -731,7 +737,7 @@ class Scout:
                 raw, url, archive_date = wb
                 self.archived_pages += 1
                 self.event('archive_fallback', url=cand['url'][:200], archive_date=archive_date, archive_url=url[:200])
-        if raw is None: return None
+        if raw is None: self.outcome[cand['url']] = 'could not be loaded'; return None
         # Post-redirect deduplication: Excavator click-throughs and aliases can land on an already-read URL.
         if url in self.pages or any(url.rstrip('/').lower() == p.rstrip('/').lower() for p in self.pages):
             self.event('duplicate_url_skipped', url=url[:200]); return None
@@ -745,8 +751,10 @@ class Scout:
         cat = blocked(title + ' ' + text, url)                                 # scan the full page text, not just the first 20k chars
         if cat:
             self.blocked_counts[cat] = self.blocked_counts.get(cat, 0) + 1
+            self.outcome[cand['url']] = 'blocked'
             self.blocked_hosts.add(urlsplit(url).hostname); self.event('page_blocked', host=urlsplit(url).hostname, category=cat); return None
         if len(' '.join(text.split())) < MIN_TEXT:
+            self.outcome[cand['url']] = 'could not be loaded'
             self.event('fetch_failed', url=url, why='almost no text (JavaScript-only or error page)'); return None
         meta_date = extract_page_date(raw, doc); meta_author = ''; meta_lang = ''
         if doc and self.extras and self.extras.trafilatura:           # main text only: no menus, footers or cookie banners
@@ -789,7 +797,7 @@ class Scout:
                     simhash=f'{sh:016x}' if sh else '', onion_location=ol or '', archive_date=archive_date or '',
                     published=meta_date or archive_date or '', author=meta_author[:120], lang=meta_lang[:16],
                     tier=source_tier(url, cand.get('label', '')))
-        self.pages[url] = page
+        self.pages[url] = page; self.outcome[cand['url']] = 'read'
         self.db.execute('INSERT INTO pages VALUES (?, ?, ?)', (url, title, text))
         self.index_page(url, text)
         return page, text, doc
@@ -1000,7 +1008,7 @@ class Scout:
                 snaps.append(rec); used_b += nb
             (self.out / 'snapshots.jsonl').write_text(''.join(snaps), 'utf-8')
         (self.out / 'report.md').write_text(rep)
-        run = dict(dossier_version=DOSSIER_VERSION, question=self.job['question'], profile=self.job.get('profile', 'short'),
+        run = dict(unread=self.unread, dossier_version=DOSSIER_VERSION, question=self.job['question'], profile=self.job.get('profile', 'short'),
                    network=self.network, exit_ip=self.exit_ip, status=status,
                    budget=self.budget, rounds=self.round, used_queries=self.used, pages=len(self.pages), notes=len(self.notes),
                    rejected_quotes=self.rejected_quotes, unsupported_notes=self.unsupported, mbytes=round(self.bytes / 2**20, 2), model_calls=self.calls,
@@ -1019,9 +1027,21 @@ class Scout:
 def per_round_ok(out, k): return sum(1 for kk, _ in out if kk == k) < 4
 
 
+SHORT_ONION = re.compile(r'https?://([a-z2-7]{4,})\.{3,}([a-z2-7]{4,})\.onion')
+
+
+def full_address(cands):
+    """Excavator gives a click-through link (often 502) and a shortened address. Use the full address another engine found."""
+    hosts = {h for c in cands for h in re.findall(r'[a-z2-7]{56}(?=\.onion)', urlsplit(c['url']).hostname or '')}
+    for c in cands:
+        m = SHORT_ONION.match(c.get('snippet') or '') if c.get('engine') == 'excavator' else None
+        host = next((h for h in hosts if h.startswith(m[1]) and h.endswith(m[2])), None) if m else None
+        yield dict(c, url=f'http://{host}.onion/') if host else c
+
+
 def dedupe(cands):
     by_key, out = {}, []
-    for c in cands:
+    for c in full_address(cands):
         key = canon_url(c['url'])
         if key in by_key:
             prev = by_key[key]
@@ -1039,13 +1059,30 @@ def dedupe(cands):
     return out
 
 
+# Words that say where to look, not what about; "onion" alone must not make a SecureDrop entry look relevant.
+GENERIC = STOP | {'the', 'and', 'for', 'onion', 'onions', 'tor', 'dark', 'deep', 'web', 'darkweb', 'darknet', 'site', 'sites', 'website',
+                  'websites', 'page', 'pages', 'link', 'links', 'official', 'http', 'https', 'www', 'com', 'org', 'search', 'find'}
+
+
+def on_topic(question, c):
+    """Does the result share a subject word with the question? SecureDrop entries also match questions on whistleblowing."""
+    text = (c['title'] + ' ' + c.get('snippet', '')).lower()
+    q = set(re.findall(r'\w{3,}', question.lower())) - GENERIC
+    return bool(q & set(re.findall(r'\w{3,}', text))) or ('securedrop' in text and bool(re.search(r'whistlebl|journalis|newsroom|newspaper', question.lower())))
+
+
+def topic_tier(question, c):
+    tier = source_tier(c['url'], c.get('label', ''))
+    return 'onion' if tier == 'onion, verified' and not on_topic(question, c) else tier
+
+
 def rank(question, cands):
     """First-pass ranking: word overlap + authority tier (sources.toml) + engine consensus + verified/warning."""
-    words = {w for w in re.findall(r'\w{3,}', question.lower())}
+    words = set(re.findall(r'\w{3,}', question.lower())); words = (words - GENERIC) or words
     def score(c):
         t = set(re.findall(r'\w{3,}', (c['title'] + ' ' + c['snippet']).lower()))
-        tier = source_tier(c['url'], c.get('label', ''))
-        return (len(words & t) + (2 if c['label'] == 'verified' else 0) - (2 if c['marked'] else 0)
+        tier = topic_tier(question, c)
+        return (len(words & t) + (2 if tier == 'onion, verified' else 0) - (2 if c['marked'] else 0)
                 + (c.get('consensus', 1) - 1) + TIER_BOOST.get(tier, 0.0))
     return sorted(cands, key=score, reverse=True)
 

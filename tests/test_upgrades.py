@@ -202,6 +202,37 @@ with tempfile.TemporaryDirectory() as td:
     check('hybrid: unopened results are listed for the depth phase, failed one left out',
           bool(seen_f) and tried_f[0] not in seen_f[0] and sum(u in seen_f[0] for u in unread) == len(unread) - 1 and 'R3 (web)' in seen_f[0], seen_f[:1])
 
+    # 8c. Ranking: "verified" helps only on topic; web and onion results do not compete for the reranker's places
+    eq = 'Epstein files dark web onion site documents leaked'
+    sdrop = [dict(url=f'http://{chr(97 + i) * 56}.onion/', title=f'Paper {i} | SecureDrop', snippet=f'Official SecureDrop instance (p{i}.securedrop.tor.onion)', kind='onion', label='verified', engine='securedrop', marked=False) for i in range(15)]
+    lib_h = 'epsteincofr3' + 'a' * 36 + '5dbxsid2'
+    lib_x = dict(url='http://' + 'x' * 56 + '.onion/out/abc', title='Epstein Library', snippet='http://epsteincofr3........5dbxsid2.onion/ mirror of the files', kind='onion', label='', engine='excavator', marked=False)
+    lib_v = dict(url=f'http://{lib_h}.onion/', title='Epstein Library', snippet='', kind='onion', label='', engine='vormweb', marked=False)
+    check('rank: off-topic verified entries do not beat a matching page', S.rank(eq, sdrop + [lib_v])[0] is lib_v)
+    check('rank: verified entries still lead for SecureDrop questions', S.rank('SecureDrop onion sites of newspapers', [lib_v] + sdrop)[0]['label'] == 'verified')
+    dd = S.dedupe([lib_x, lib_v])
+    check('dedupe: a shortened Excavator address takes the full one from another engine', len(dd) == 1 and dd[0]['url'] == lib_v['url'] and dd[0]['consensus'] == 2, dd)
+    check('dedupe: without a match the Excavator link stays', S.dedupe([lib_x])[0]['url'] == lib_x['url'])
+    class CountRR:
+        def __init__(self): self.sizes = []
+        def score(self, q, docs): self.sizes.append(len(docs)); return [1.0] * len(docs)
+    class RRExtras(FakeExtras):
+        status = {'reranker': 'bge-m3'}
+    ex_rr = RRExtras(); ex_rr.rr = CountRR()
+    so = S.Scout({'question': eq, 'network': 'tor', 'profile': 'short'}, td / 'ord', engines={}, extras=ex_rr)
+    many = [dict(lib_v, url=f'https://w{i}.example/', kind='web') for i in range(30)] + [dict(lib_v, url=f'http://o{i}.onion/') for i in range(30)]
+    check('order: 24 web and 24 onion results are scored, none lost', len(so.order(eq, many)) == 60 and ex_rr.rr.sizes == [24, 24], ex_rr.rr.sizes)
+    # 8d. Matching results that were not read reach the host; read, blocked and off-topic ones do not
+    un = A.HybridScout({'question': eq, 'network': 'tor', 'profile': 'short'}, td / 'unr', engines={}, extras=FakeExtras())
+    un.results = {'R1': lib_v, 'R2': lib_x, 'R3': dict(lib_v, url='http://read.onion/'), 'R4': dict(lib_v, url='http://bad.onion/'), 'R5': sdrop[0]}
+    un.outcome = {lib_v['url']: 'could not be loaded', 'http://read.onion/': 'read', 'http://bad.onion/': 'blocked'}
+    un.write('# x\n', 'complete')
+    ur = json.loads((td / 'unr' / 'run.json').read_text())['unread']
+    check('unread: lists matching unread results with the reason', [(u['url'], u['why']) for u in ur] == [(lib_v['url'], 'could not be loaded'), ('http://epsteincofr3........5dbxsid2.onion/', 'not opened')], ur)
+    ug = G.clean_unread(ur + [{'title': 'pthc archive', 'url': 'http://z.onion/', 'kind': 'onion', 'why': 'not opened'}, {'title': 'x', 'url': 'javascript:1', 'kind': 'web', 'why': 'not opened'},
+                              {'title': 'a\x1b[31m', 'url': 'http://y.onion/', 'kind': 'onion', 'why': 'not opened'}, 'junk'])
+    check('gate: unread results pass the stop-list, URL and control-character checks', ug == ur, ug)
+
     # 10. Eval quality metrics & review sheet
     qm = SC.quality_metrics(
         [{'id': 1, 'kind': 'onion', 'page_sha256': sha, 'claim': 'x'}, {'id': 2, 'kind': 'web', 'page_sha256': 'b'*64, 'claim': 'y'}],

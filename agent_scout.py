@@ -443,6 +443,13 @@ class AgentScout(S.Scout):
                                 total_turns=self.total_turns, valid_turn_rate=rate,
                                 loop_hints=self.loop_hints, multi_json_turns=self.multi_json_turns,
                                 compactions=self.compactions))
+        for k in ('web', 'onion'):
+            for c in [c for c in self.results.values() if c['kind'] == k and S.on_topic(self.job['question'], c)]:
+                why = self.outcome.get(c['url'], 'not opened')
+                if why not in ('not opened', 'could not be loaded') or c['url'] in self.pages or urlsplit(c['url']).hostname in self.blocked_hosts: continue
+                if sum(u['kind'] == k for u in self.unread) == 5: break
+                short = S.SHORT_ONION.match(c.get('snippet') or '')
+                self.unread.append(dict(title=S.clean_text(c['title'])[:200], url=short[0] + '/' if short and '/out/' in c['url'] else c['url'][:300], kind=k, why=why))
         super().write(rep, status)
 
 

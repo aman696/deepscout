@@ -297,6 +297,7 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
     sites = Counter(urlsplit(n['url']).hostname for n in notes)
     tags = {urlsplit(n['url']).hostname: source_tag(n['url'], n['label']) for n in notes}
     confirmed = cross_check(notes)
+    res['unread'] = clean_unread(run.get('unread'))
     contradictions = find_contradictions(notes)
     checks = report_check(report, notes, run.get('question', '')) if report else []
     res.update(notes=len(notes), refused_notes=sum(1 for r in res['refused'] if r['file'] == 'dossier.jsonl'),
@@ -320,6 +321,18 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
     (out.parent / 'gate.json').write_text(json.dumps(res, indent=1))     # reports sit beside clean/, in the job folder
     (out.parent / 'gate.md').write_text(render(res, notes, report))
     return res
+
+
+def clean_unread(rows):
+    """Results the scout found but did not read, for the answer model: only well-formed ones that pass the text checks."""
+    out = []
+    for u in rows if isinstance(rows, list) else []:
+        if not isinstance(u, dict) or not all(isinstance(u.get(k), str) for k in ('title', 'url', 'kind', 'why')): continue
+        if len(u['title']) > 200 or len(u['url']) > 300 or not re.match(r'https?://[^\s/]', u['url']): continue
+        if u['why'] not in ('not opened', 'could not be loaded') or u['kind'] not in ('web', 'onion'): continue
+        if text_problem(u['title']) or CTRL.search(u['url']) or blocked(u['title'] + ' ' + u['url'], u['url']): continue
+        out.append({k: u[k] for k in ('title', 'url', 'kind', 'why')})
+    return out[:10]
 
 
 def _defang_urls(t):
