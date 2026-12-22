@@ -280,7 +280,7 @@ with tempfile.TemporaryDirectory() as td:
           all(S.blocked(t, 'https://en.wikipedia.org/wiki/X') == 'child-abuse' for t in ['pthc archive', 'csam links', news + ' preteen porn']))
 
     # 12b. Real HTTP client: redirects are followed, error pages are errors (a test proxy answers for site.example)
-    import http.server, threading, urllib.error
+    import gzip, http.server, threading, urllib.error
     from unittest import mock
     class Px(http.server.BaseHTTPRequestHandler):
         def log_message(self, *x): pass
@@ -288,17 +288,24 @@ with tempfile.TemporaryDirectory() as td:
             path = self.path.split('site.example', 1)[-1]
             self.send_response({'/blog': 301, '/lan': 302, '/gone': 404}.get(path, 200))
             if path in ('/blog', '/lan'): self.send_header('Location', '/blog/' if path == '/blog' else 'http://127.0.0.1/x')
-            self.send_header('Content-Type', 'text/html'); self.end_headers(); self.wfile.write(f'<html><body>page {path}</body></html>'.encode())
+            self.send_header('Content-Type', 'text/html'); self.end_headers()
+            body = f'<html><body>page {path}</body></html>'.encode(); self.wfile.write(gzip.compress(body) if path == '/gz' else body)
     psrv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Px); threading.Thread(target=psrv.serve_forever, daemon=True).start()
     ht = S.Scout({'question': 'q', 'network': 'warp', 'profile': 'short'}, td / 'http', engines={}, extras=FakeExtras())
     def status_of(path):
         try: r = ht._http_get('http://site.example' + path, 5); return r[3], r[0]
         except urllib.error.HTTPError as e: return e.code, ''
     with mock.patch.dict(os.environ, {'http_proxy': f'http://127.0.0.1:{psrv.server_address[1]}', 'no_proxy': ''}):
-        got = {x: status_of(x) for x in ('/blog', '/gone', '/lan', '/ok')}
+        got = {x: status_of(x) for x in ('/blog', '/gone', '/lan', '/ok', '/gz')}
     psrv.shutdown()
     check('http: redirects are followed to the final page', got['/blog'] == ('http://site.example/blog/', '<html><body>page /blog/</body></html>'), got)
     check('http: 404 is an error, not page text; redirect to loopback refused', got['/gone'][0] == 404 and got['/lan'][0] == 302 and 'page /ok' in got['/ok'][1], got)
+    check('http: a gzip body sent without being asked for (Wayback) is unpacked', 'page /gz' in got['/gz'][1], got['/gz'])
+    # 12b2. Stray control characters (PDF line ends, bidi marks) are cleaned in the scout, so the gate keeps the page
+    ctl = S.Scout({'question': 'q', 'network': 'warp', 'profile': 'short'}, td / 'ctl', engines={}, extras=FakeExtras(),
+                  fetcher=lambda u, t: ('PUBLIC LAW 119-38 \r\nThe records\x00 shall be \u202ereleased\u2028 in full.\x0c ' * 8, 'text/plain', 900))
+    lc = ctl.load({'url': 'https://www.congress.example/law.pdf', 'title': 'Law\x07', 'kind': 'web', 'snippet': '', 'label': '', 'engine': 'x'})
+    check('scout: page text and title pass the gate\'s control-character check', bool(lc) and not G.CTRL.search(lc[1] + lc[0]['title']) and 'PUBLIC LAW 119-38 \nThe records' in lc[1], lc and lc[1][:120])
     # 12c. Forums (Discourse) keep the readable text in <noscript>
     para = 'The November release brings a new kernel and installer changes. ' * 6
     ns = S.Scout({'question': 'q', 'network': 'warp', 'profile': 'short'}, td / 'ns', engines={}, extras=FakeExtras(),

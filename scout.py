@@ -10,7 +10,7 @@ Outputs in OUT (exported by the host, then checked by gate.py): dossier.jsonl, s
 
 Usage (in the guest): python3 scout.py JOB.json OUTDIR
 """
-import hashlib, http.cookiejar, json, os, re, sqlite3, ssl, sys, threading, time, tomllib, urllib.error, urllib.request
+import hashlib, http.cookiejar, json, os, re, sqlite3, ssl, sys, threading, time, tomllib, urllib.error, urllib.request, zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
@@ -143,6 +143,12 @@ PUNCT = str.maketrans({'\u2018': "'", '\u2019': "'", '\u201a': "'", '\u201b': "'
                        '\u201c': '"', '\u201d': '"', '\u201e': '"', '\u2033': '"', '\u00ab': '"', '\u00bb': '"',
                        '\u2010': '-', '\u2011': '-', '\u2012': '-', '\u2013': '-', '\u2014': '-', '\u2212': '-',
                        '\u00a0': ' ', '\u202f': ' ', '\u2009': ' ', '\u200b': '', '\u00ad': '', '\u2026': '...'})
+
+
+def clean_text(s):
+    """Page text without the characters gate.py refuses: PDF line ends become newlines, other controls and bidi marks go."""
+    s = re.sub(r'\r\n?|[\x85\u2028\u2029]', '\n', s)
+    return re.sub(r'[\u061c\u202a-\u202e\u2066-\u2069]', '', re.sub(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]', ' ', s))
 
 
 def norm(s):
@@ -368,6 +374,7 @@ class Scout:
             ol = parse_onion_location(r.headers.get('Onion-Location')) or ''
             data = r.read(PAGE_CAP + 1)
             if len(data) > PAGE_CAP: data = data[:PAGE_CAP]
+            if data.startswith(b'\x1f\x8b'): data = zlib.decompressobj(31).decompress(data, PAGE_CAP)   # Wayback sends the original gzip body
             if ctype == 'application/pdf' or data.startswith(b'%PDF-'):
                 if not allow_pdf: raise ValueError('content type application/pdf not allowed (text only)')
                 extracted = self.extras.extract_pdf(data)
@@ -751,6 +758,7 @@ class Scout:
         text = doc.find('body').text('\n') if doc and doc.find('body') else (doc.text('\n') if doc else raw)
         if doc and len(' '.join(text.split())) < MIN_TEXT:                # forums (Discourse) keep the readable page in <noscript>
             text = '\n'.join([text] + [n.text('\n') for n in doc.find_all('noscript')]).strip()
+        title, text = clean_text(title), clean_text(text)
         cat = blocked(title + ' ' + text, url)                                 # scan the full page text, not just the first 20k chars
         if cat:
             self.blocked_counts[cat] = self.blocked_counts.get(cat, 0) + 1
@@ -771,7 +779,7 @@ class Scout:
                 meta_author = meta.get('author') or ''
                 meta_lang = meta.get('lang') or ''
             n_main, n_full = len(' '.join((main or '').split())), len(' '.join(text.split()))
-            if n_main >= MIN_TEXT and n_main >= 0.3 * n_full: text = main; self.cleaned += 1   # not when it throws away most of the page (lists, directories)
+            if n_main >= MIN_TEXT and n_main >= 0.3 * n_full: text = clean_text(main); self.cleaned += 1   # not when it throws away most of the page (lists, directories)
         if not meta_lang: meta_lang = detect_lang(text)
         # Near-duplicate / mirror collapse (e.g. cloned .onion sites).
         sh = simhash64(text) if len(text) >= 400 else 0
