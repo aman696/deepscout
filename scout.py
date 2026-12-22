@@ -67,7 +67,7 @@ def detect_lang(text):
         if len(s & {'los', 'las', 'que', 'una', 'para', 'con', 'por'}) >= 3: return 'es'
     return ''
 # Fixed, not configurable: pages or queries matching child-abuse indicators are dropped unread and the site blocked.
-ABUSE = re.compile(r'\b(child\s*porn\w*|c\.?p\.?\s*links?|pthc|jail\s*bait|preteen\s*(sex|nude|porn)|under\s*age\s*(sex|nude|porn)|'
+ABUSE = re.compile(r'\b(child\s*porn\w*|c\.?p\.?\s*links?|cp[\s_-]*porn|pthc|jail\s*bait|preteen\s*(sex|nude|porn)|under\s*age\s*(sex|nude|porn)|'
                    r'lolita\s*(sex|nude|porn|bbs)|toddler\s*(sex|porn)|kid(s|die)?\s*porn|csam\s*(links?|shop|market|videos?))\b', re.I)
 
 

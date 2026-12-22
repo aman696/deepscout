@@ -279,6 +279,8 @@ with tempfile.TemporaryDirectory() as td:
     bbc = 'https://www.bbcnewsd73hkzno2ini43t4gblxvycyac5aw4gnv7t2rccijh7745uqd.onion/news'
     check('stoplist: official news onion mirrors count as reporting sites, for the legal term only',
           S.blocked(news, bbc) is None and S.blocked('pthc archive', bbc) == 'child-abuse' and S.blocked(news, bbc.replace('bbcnews', 'bbcnewz')) == 'child-abuse')
+    check('stoplist: "cp-porn" in a link list blocks the page, on reporting sites too; "cp" alone does not',
+          S.blocked('/xhamster /cp-porn /x') == S.blocked('cp porn', bbc) == 'child-abuse' and S.blocked('cp a.txt b.txt; CP violation; cpporno') is None)
     # 12a. The gate hands on the text of accepted pages, never of refused ones, and outside clean/
     gp = td / 'gp' / 'out'; gp.mkdir(parents=True)
     rows = [('https://ok.example/a', 'Good page \u202eabout SecureDrop.'.replace('\u202e', '\u200e')), ('https://bad.example/b', 'pthc archive'),
