@@ -184,7 +184,7 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
         if not isinstance(res['files'].get(req_file), int):
             res['refused'].append(dict(file=req_file, why='missing required file'))
             res['ok'] = False
-    snapshots = {}
+    snapshots = {}; page_texts = []
     has_snapshots = isinstance(res['files'].get('snapshots.jsonl'), int)
     if has_snapshots:
         for li, line in enumerate((raw / 'snapshots.jsonl').read_text('utf-8', 'replace').splitlines(), 1):
@@ -209,6 +209,9 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
                 res['refused'].append(dict(file='snapshots.jsonl', line=li, why=f'block-list ({cat})' if cat else tp))
                 continue
             snapshots[sha_k] = (norm(sn['text']), str(sn.get('url') or ''))
+            su = urlsplit(str(sn.get('url') or ''))
+            if su.scheme in ('http', 'https') and su.hostname and len(sn['url']) <= CAPS['url'] and not text_problem(sn['url']):
+                page_texts.append(dict(url=sn['url'], text=RENDER_CTRL.sub('', sn['text'])))
     notes = []
     if isinstance(res['files'].get('dossier.jsonl'), int):
         for i, line in enumerate((raw / 'dossier.jsonl').read_text('utf-8', 'replace').splitlines(), 1):
@@ -321,6 +324,10 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
         for n in notes: f.write(json.dumps(n, ensure_ascii=False) + '\n')
     (out / 'report.md').write_text(safe_report(report))
     res['clean_sha256'] = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(out.iterdir())}
+    # Full text of the pages that passed, for the answer model on the host. Beside clean/, so it never reaches a builder VM.
+    pt = ''.join(json.dumps(p, ensure_ascii=False) + '\n' for p in page_texts)
+    (out.parent / 'page_texts.jsonl').write_text(pt)
+    res['page_texts'] = dict(n=len(page_texts), sha256=hashlib.sha256(pt.encode()).hexdigest())
     (out.parent / 'gate.json').write_text(json.dumps(res, indent=1))     # reports sit beside clean/, in the job folder
     (out.parent / 'gate.md').write_text(render(res, notes, report))
     return res

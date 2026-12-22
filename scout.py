@@ -93,7 +93,8 @@ BLOCKLIST = load_blocklist(HERE / 'blocklist.txt')
 
 
 # News, government, NGO and Wikipedia pages use the legal term when they report on crime. Only that term, and only on these
-# clear-web sites (sources.toml), is not a reason to block. Queries, onion sites and all other patterns are never exempt.
+# sites or their official onion mirrors (sources.toml), is not a reason to block. Queries, other onion sites and all other
+# patterns are never exempt.
 LEGAL_TERM = re.compile(r'\bchild\s*porn(ography)?\b', re.I)
 _SRC = HERE / 'sources.toml'
 SOURCES = tomllib.loads(_SRC.read_text()) if _SRC.exists() else {}
@@ -102,7 +103,8 @@ REPORTING = tuple(d for k in ('official_tlds', 'outlet', 'ngo', 'reference') for
 
 def reporting_site(url):
     sp = urlsplit(url or ''); h = (sp.hostname or '').lower()
-    return sp.scheme == 'https' and not h.endswith('.onion') and any(h == d or h.endswith('.' + d) for d in REPORTING)
+    if h.endswith('.onion'): return any(h == d or h.endswith('.' + d) for d in SOURCES.get('onion_reporting', []))
+    return sp.scheme == 'https' and any(h == d or h.endswith('.' + d) for d in REPORTING)
 
 
 def blocked(text, url=''):

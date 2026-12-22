@@ -264,6 +264,18 @@ with tempfile.TemporaryDirectory() as td:
           all(S.blocked(news, u) is None for u in ['https://en.wikipedia.org/wiki/X', 'https://www.justice.gov/a', 'https://www.bbc.com/n']) and
           all(S.blocked(news, u) == 'child-abuse' for u in ['', 'http://en.wikipedia.org/x', 'https://evilwikipedia.org/', 'https://x.medium.com/', 'https://wikipedia.org.evil.net/',
                                                             'http://' + 'a' * 56 + '.onion/', 'https://' + 'a' * 56 + '.onion/']))
+    bbc = 'https://www.bbcnewsd73hkzno2ini43t4gblxvycyac5aw4gnv7t2rccijh7745uqd.onion/news'
+    check('stoplist: official news onion mirrors count as reporting sites, for the legal term only',
+          S.blocked(news, bbc) is None and S.blocked('pthc archive', bbc) == 'child-abuse' and S.blocked(news, bbc.replace('bbcnews', 'bbcnewz')) == 'child-abuse')
+    # 12a. The gate hands on the text of accepted pages, never of refused ones, and outside clean/
+    gp = td / 'gp' / 'out'; gp.mkdir(parents=True)
+    rows = [('https://ok.example/a', 'Good page \u202eabout SecureDrop.'.replace('\u202e', '\u200e')), ('https://bad.example/b', 'pthc archive'),
+            ('https://key.example/c', '-----BEGIN OPENSSH PRIVATE KEY-----'), ('javascript:alert(1)', 'text')]
+    (gp / 'snapshots.jsonl').write_text(''.join(json.dumps({'page_sha256': hashlib.sha256(t.encode()).hexdigest(), 'url': u, 'text': t}) + '\n' for u, t in rows))
+    gres = G.gate(gp, td / 'gp' / 'clean')
+    got_p = [json.loads(x) for x in (td / 'gp' / 'page_texts.jsonl').read_text().splitlines()]
+    check('gate: page_texts.jsonl holds accepted pages only, beside clean/', got_p == [{'url': 'https://ok.example/a', 'text': 'Good page about SecureDrop.'}] and gres['page_texts']['n'] == 1 and
+          'page_texts.jsonl' not in gres['clean_sha256'], got_p)
     check('stoplist: other patterns stay blocked on reporting sites',
           all(S.blocked(t, 'https://en.wikipedia.org/wiki/X') == 'child-abuse' for t in ['pthc archive', 'csam links', news + ' preteen porn']))
 
