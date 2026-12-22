@@ -11,6 +11,9 @@ outlet = ["bbc.com", "bbc.co.uk", "nytimes.com", "theguardian.com", "propublica.
           "voanews.com", "france24.com", "lemonde.fr", "spiegel.de", "zeit.de", "aftonbladet.se", "nrk.no", "dr.dk",
           "bellingcat.com", "occrp.org", "icij.org", "cpj.org", "rsf.org", "niemanlab.org", "cjr.org", "poynter.org"]
 
+# Encyclopedias and industry bodies: treated as reporting sites by the content stop-list (scout.py), tag unchanged.
+reference = ["wikipedia.org", "apwg.org"]
+
 ngo = ["amnesty.org", "hrw.org", "accessnow.org", "article19.org", "freedomhouse.org", "citizenlab.ca", "privacyinternational.org",
        "frontlinedefenders.org", "globalvoices.org", "edri.org", "whistleblowersblog.org", "whistleblower.org",
        "transparency.org", "internetfreedom.in", "sflc.in"]

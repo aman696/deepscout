@@ -92,9 +92,22 @@ def load_blocklist(path):
 BLOCKLIST = load_blocklist(HERE / 'blocklist.txt')
 
 
-def blocked(text):
+# News, government, NGO and Wikipedia pages use the legal term when they report on crime. Only that term, and only on these
+# clear-web sites (sources.toml), is not a reason to block. Queries, onion sites and all other patterns are never exempt.
+LEGAL_TERM = re.compile(r'\bchild\s*porn(ography)?\b', re.I)
+_SRC = HERE / 'sources.toml'
+SOURCES = tomllib.loads(_SRC.read_text()) if _SRC.exists() else {}
+REPORTING = tuple(d for k in ('official_tlds', 'outlet', 'ngo', 'reference') for d in SOURCES.get(k, []))
+
+
+def reporting_site(url):
+    sp = urlsplit(url or ''); h = (sp.hostname or '').lower()
+    return sp.scheme == 'https' and not h.endswith('.onion') and any(h == d or h.endswith('.' + d) for d in REPORTING)
+
+
+def blocked(text, url=''):
     """The category that blocks this text, or None. The fixed child-abuse list always applies first."""
-    if ABUSE.search(text): return 'child-abuse'
+    if ABUSE.search(LEGAL_TERM.sub(' ', text) if reporting_site(url) else text): return 'child-abuse'
     for cat, rx in BLOCKLIST:
         if rx.search(text): return cat
     return None
@@ -212,8 +225,6 @@ def parse_onion_location(value):
     return m.group(0)[:2000] if m else None
 
 
-_SRC_FILE = HERE / 'sources.toml'
-SOURCES = tomllib.loads(_SRC_FILE.read_text()) if _SRC_FILE.exists() else {}
 TRACKING_PARAMS = {'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'fbclid', 'gclid', 'mc_cid', 'mc_eid', 'ref', 'ref_src', 'igsh'}
 DATE_RE = re.compile(r'(?:^|[^0-9])(20\d{2}-\d{2}-\d{2})(?:$|[^0-9])')
 
@@ -481,7 +492,7 @@ class Scout:
             if isinstance(err, BudgetSpent): raise err
             kept = []
             for r in res:
-                cat = blocked(r['title'] + ' ' + r['snippet'] + ' ' + r['url'])
+                cat = blocked(r['title'] + ' ' + r['snippet'] + ' ' + r['url'], r['url'])
                 if cat: self.blocked_counts[cat] = self.blocked_counts.get(cat, 0) + 1
                 else: kept.append(r)
             res = kept
@@ -735,7 +746,7 @@ class Scout:
         title = (doc.find('title').text() if doc and doc.find('title') else cand['title'])[:300]
         if archive_date: title = f'[Archived {archive_date}] {title}'[:300]
         text = doc.find('body').text('\n') if doc and doc.find('body') else (doc.text('\n') if doc else raw)
-        cat = blocked(title + ' ' + text)                                 # scan the full page text, not just the first 20k chars
+        cat = blocked(title + ' ' + text, url)                                 # scan the full page text, not just the first 20k chars
         if cat:
             self.blocked_counts[cat] = self.blocked_counts.get(cat, 0) + 1
             self.blocked_hosts.add(urlsplit(url).hostname); self.event('page_blocked', host=urlsplit(url).hostname, category=cat); return None

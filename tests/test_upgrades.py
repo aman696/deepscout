@@ -259,6 +259,14 @@ with tempfile.TemporaryDirectory() as td:
               'pthc archive',
           ]))
 
+    news = 'He was charged with possession of child pornography, police said.'
+    check('stoplist: legal term allowed on reporting sites only',
+          all(S.blocked(news, u) is None for u in ['https://en.wikipedia.org/wiki/X', 'https://www.justice.gov/a', 'https://www.bbc.com/n']) and
+          all(S.blocked(news, u) == 'child-abuse' for u in ['', 'http://en.wikipedia.org/x', 'https://evilwikipedia.org/', 'https://x.medium.com/', 'https://wikipedia.org.evil.net/',
+                                                            'http://' + 'a' * 56 + '.onion/', 'https://' + 'a' * 56 + '.onion/']))
+    check('stoplist: other patterns stay blocked on reporting sites',
+          all(S.blocked(t, 'https://en.wikipedia.org/wiki/X') == 'child-abuse' for t in ['pthc archive', 'csam links', news + ' preteen porn']))
+
     # 13. Phase 0: all_json multi-action detection + deterministic loop breaker
     multi = S.all_json('{"thought":"open","action":"open","args":{"id":"R1"}}\n{"thought":"save","action":"note","args":{"page":"P1"}}')
     check('phase0: all_json finds multiple JSON action objects', len(multi) == 2 and multi[0]['action'] == 'open' and multi[1]['action'] == 'note', multi)

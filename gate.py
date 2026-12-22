@@ -35,7 +35,7 @@ ISO_FETCHED_RE = re.compile(r'^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:
 ZW_STRIP = re.compile(r'[\u200b-\u200f\u00ad\ufeff]')
 # The content stop-list is enforced here too: the scout VM is untrusted, so its own filter is not enough.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from scout import blocked, norm    # noqa: E402  (host copies of scout.py and blocklist.txt, not the VM's)
+from scout import LEGAL_TERM, blocked, norm    # noqa: E402  (host copies of scout.py and blocklist.txt, not the VM's)
 CAPS = {'claim': 2000, 'quote': 4000, 'url': 2000, 'title': 300, 'fetched': 32, 'published': 32, 'lang': 16, 'translation': 2000, 'tier': 24}
 _SRC = Path(__file__).resolve().parent / 'sources.toml'
 SOURCES = tomllib.loads(_SRC.read_text()) if _SRC.exists() else {}
@@ -154,7 +154,7 @@ def check_note(n):
     if n['kind'] not in ('web', 'onion') or n['net'] not in ('warp', 'tor', 'internet'): return 'kind/net: bad'
     if n['verified'] is not True: return 'quote not verified against the page'
     check_fields = [n['claim'], n['quote'], n['title'], n['url']] + ([n['translation']] if 'translation' in n else [])
-    cat = blocked(ZW_STRIP.sub('', ' '.join(check_fields)))
+    cat = blocked(ZW_STRIP.sub('', ' '.join(check_fields)), n['url'])
     if cat: return f'block-list ({cat})'
     for k in ('claim', 'quote', 'title', 'url', 'fetched', 'translation', 'published', 'lang', 'tier'):
         if k not in n: continue
@@ -203,7 +203,7 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
                 res['refused'].append(dict(file='snapshots.jsonl', line=li, why='duplicate page_sha256'))
                 res['ok'] = False
                 continue
-            cat = blocked(ZW_STRIP.sub('', sn['text']))
+            cat = blocked(ZW_STRIP.sub('', sn['text']), str(sn.get('url') or ''))
             tp = text_problem(sn['text'])
             if cat or tp:
                 res['refused'].append(dict(file='snapshots.jsonl', line=li, why=f'block-list ({cat})' if cat else tp))
@@ -230,7 +230,10 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
     report = ''
     if isinstance(res['files'].get('report.md'), int):
         report = (raw / 'report.md').read_text('utf-8', 'replace')
-        p = text_problem(report) or (f'block-list ({blocked(ZW_STRIP.sub("", report))})' if blocked(ZW_STRIP.sub('', report)) else None)
+        # The report may use the legal term only if an accepted note from a reporting site does.
+        src = next((n['url'] for n in notes if LEGAL_TERM.search(n['claim'] + ' ' + n['quote'])), '')
+        cat = blocked(ZW_STRIP.sub('', report), src)
+        p = text_problem(report) or (f'block-list ({cat})' if cat else None)
         if p:
             res['refused'].append(dict(file='report.md', why=p))
             res['ok'] = False
