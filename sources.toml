@@ -11,7 +11,7 @@ outlet = ["bbc.com", "bbc.co.uk", "nytimes.com", "theguardian.com", "propublica.
           "voanews.com", "france24.com", "lemonde.fr", "spiegel.de", "zeit.de", "aftonbladet.se", "nrk.no", "dr.dk",
           "bellingcat.com", "occrp.org", "icij.org", "cpj.org", "rsf.org", "niemanlab.org", "cjr.org", "poynter.org"]
 
-# Encyclopedias and industry bodies: treated as reporting sites by the content stop-list (scout.py), tag unchanged.
+# Encyclopedias and industry bodies: treated as reporting sites by the content stop-list (stoplist.py), tag unchanged.
 reference = ["wikipedia.org", "apwg.org"]
 
 # Official onion addresses of reporting sites. Each was read on the publisher's own clear-web site on 2026-12-22

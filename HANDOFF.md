@@ -39,19 +39,30 @@ deep = 4 rounds, 12 web + 8 onion queries, 60 pages, 45 min.
 
 | File | Role |
 |---|---|
-| `scout.py` | script scout, shared machinery (fetch, prefetch, ranking, notes, timing, stop-list `ABUSE`, `blocked()`) |
-| `agent_scout.py` | agent scout (subclass); tolerant JSON parsing, step budget, notes batched; `HybridScout` |
+| `scout.py` | entry point in the VM; `Scout` = budget, state, loop, built from the mixins below; re-exports names used as `S.*` |
+| `webfetch.py` | `FetchMixin`: GET with caps, `NoDowngrade` redirects, prefetch, Wayback, exit IP; `BudgetSpent` |
+| `engine_search.py` | `SearchMixin`: engines in parallel, health counters, merging, reranking |
+| `pageload.py` | `LoadMixin`: one result → one accepted page (stop-list, cleaner, mirror check, Onion-Location) |
+| `passages.py` | `PassageMixin`: in-memory FTS5 index, `top_passages()` |
+| `model_chat.py` | `ChatMixin`: `ask()` over the relay, `LLM_PROFILES`, model name (`SCOUT_MODEL`), JSON parsing |
+| `scout_steps.py` | `StepsMixin`: the prompts (plan, choose, notes, support, gaps, report) |
+| `scout_output.py` | `OutputMixin`: the files exported to the gate |
+| `agent_scout.py` | agent scout (subclass): system prompt, turn, step loop, batched note check; `HybridScout` |
+| `agent_actions.py`, `agent_context.py` | the agent's actions (`do()`, `a_*`); what its model sees between turns |
+| `pagetext.py`, `ranking.py` | text cleaning, `norm()`, SimHash, chunks; canonical URLs, tiers, dedupe, `rank()` |
+| `stoplist.py` | **security**: stop-list `ABUSE`, `BLOCKLIST` (only instance; tests patch it here), `blocked()` |
 | `engines.py` + `engines/<name>/` | plug-ins: `engine.toml` (strict keys) + `parse.py` returning title/url/snippet/label[/seen] |
 | `extras.py` | unpacks hash-checked wheels in the VM; trafilatura cleaner; ONNX reranker |
-| `gate.py` | host-side checks and gate.md; imports `blocked()` from the **host** copy of scout.py |
-| `research.py` | cachy integration (`CACHY_REPO` env if not at `cachyos-replica/search`) |
+| `gate.py` | host-side gate: reads each exported file, `gate()`; uses the **host** copy of `stoplist.py` |
+| `gate_checks.py`, `gate_review.py`, `gate_render.py` | record checks (schema, characters, secrets); source tags, cross-checks, report check, stale pages; gate.md and escaping |
+| `research.py` | cachy integration (`CACHY_REPO` env if not at `cachyos-replica/search`). **A new scout module must be added to `SCOUT_FILES`**, or it is missing in the VM |
 | `blocklist.txt` | **empty on purpose: Aman writes it.** `[category] regex` per line; bad line = run stops |
 | `sources.toml` | source-quality lists (official/outlet/ngo/project/blog) |
 | `deps/deps.lock` | SHA-256 of every extra file; files themselves in `/mnt/shared/AI/vm/deepscout-deps` |
 | `eval/questions.json`, `eval/answer_keys.json`, `eval/score.py` | 20 questions; DRAFT answer keys; coverage scorer |
 | `bench_s6.py` | evaluation runner (plain/short × N questions, resumable) |
 | `searxng/` | SearXNG VM install/start (it runs on WARP; the scout reaches it as `searxng.cachy:80`) |
-| `tests/test_search.py` | 170 checks, no network, no VM; `python3 -I -B tests/test_search.py` |
+| `tests/test_search.py` | runs `search_*_tests.py`: 174 checks, no network, no VM; `python3 -I -B tests/test_search.py`. `search_staging_tests.py` runs the scout from exactly the staged files |
 | `tests/test_upgrades.py` | 70 checks for the Search+ upgrades, gate hardening, paths and engine health |
 | `lint.sh` | ruff (pyflakes) + shellcheck; runs in CI with both test files |
 
@@ -76,7 +87,7 @@ VM; many lists online are full of clones.
 
 ## Safety layers (do not weaken)
 
-1. Fixed child-abuse stop-list `ABUSE` in scout.py (not configurable) + Aman's `blocklist.txt`: applied to queries
+1. Fixed child-abuse stop-list `ABUSE` in stoplist.py (not configurable) + Aman's `blocklist.txt`: applied to queries
    (never sent), results (dropped before the model), pages (dropped, site blocked for the run), agent link labels,
    and again on the host in the gate (notes and report).
 2. The scout VM is untrusted: the gate requires `dossier.jsonl`, `run.json` and `snapshots.jsonl`; re-checks schema,

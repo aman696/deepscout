@@ -26,7 +26,10 @@ MODEL_RE = re.compile(r'[A-Za-z0-9._-]{1,80}')
 def check_name(name):
     if not NAME_RE.fullmatch(str(name)): raise ResearchError('NAME must match [a-z0-9][a-z0-9-]{0,15}')
     return name
-SCOUT_FILES = ['scout.py', 'agent_scout.py', 'engines.py', 'minidom.py', 'blocklist.txt', 'extras.py', 'sources.toml']
+# Everything the scout imports, copied flat into the VM. A module missing here fails only there; tests/search_staging_tests.py catches it.
+SCOUT_FILES = ['scout.py', 'webfetch.py', 'engine_search.py', 'pageload.py', 'passages.py', 'model_chat.py', 'scout_steps.py', 'scout_output.py',
+               'agent_scout.py', 'agent_actions.py', 'agent_context.py', 'pagetext.py', 'ranking.py', 'stoplist.py',
+               'engines.py', 'minidom.py', 'extras.py', 'blocklist.txt', 'sources.toml']
 DEPS = Path(os.environ.get('DEEPSCOUT_DEPS') or '/mnt/shared/AI/vm/deepscout-deps')   # big files on the shared drive
 DEPS_LOCK = HERE / 'deps' / 'deps.lock'                                            # their hashes, on the Linux disk
 DEPS_MODEL = 'minilm-l6'           # bge-m3 (561 MB) is over the 64 MiB import cap per file; it needs its own disk image
@@ -36,6 +39,14 @@ _s = importlib.util.spec_from_file_location('gate', HERE / 'gate.py'); G = impor
 
 
 class ResearchError(Exception): pass
+
+
+def stage_scout(stage):
+    """Copy the scout's own files and the engine plug-ins into its import folder."""
+    (stage / 'engines').mkdir(parents=True)
+    for f in SCOUT_FILES: shutil.copy2(HERE / f, stage / f)
+    for d in sorted((HERE / 'engines').iterdir()):
+        if (d / 'engine.toml').exists(): shutil.copytree(d, stage / 'engines' / d.name, ignore=shutil.ignore_patterns('__pycache__'))
 
 
 def stage_extras(stage, include_model=True):
@@ -133,10 +144,8 @@ def run(a):
     job = JOBS / a.name
     if job.exists(): raise ResearchError(f'{job} exists: pick another NAME')
     if state('searxng') != 'running': searxng('start')
-    stage = job / 'stage' / 'scout'; (stage / 'engines').mkdir(parents=True)
-    for f in SCOUT_FILES: shutil.copy2(HERE / f, stage / f)
-    for d in sorted((HERE / 'engines').iterdir()):
-        if (d / 'engine.toml').exists(): shutil.copytree(d, stage / 'engines' / d.name, ignore=shutil.ignore_patterns('__pycache__'))
+    stage = job / 'stage' / 'scout'
+    stage_scout(stage)
     reranker = getattr(a, 'reranker', 'bge-m3')
     use_bge = getattr(a, 'extras', 'on') == 'on' and reranker == 'bge-m3'
     extras = stage_extras(stage, include_model=not use_bge) if getattr(a, 'extras', 'on') == 'on' else 'off (--extras off)'

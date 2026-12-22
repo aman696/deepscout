@@ -12,13 +12,15 @@ Next agent: start with [HANDOFF.md](HANDOFF.md).
 
 | File | What it does |
 |---|---|
-| `scout.py` | script scout: plan, search, read, note (with quotes), check support, find gaps, report |
-| `agent_scout.py` | agent scout: the model picks every step (search / open / more / note / finish), no execution power; `HybridScout` = script breadth, then agent depth |
+| `scout.py` | entry point in the VM and the script scout: budget, state, the loop. Its parts: `webfetch.py` (fetching, redirects, Wayback), `engine_search.py` (engines in parallel, reranking), `pageload.py` (result → accepted page), `passages.py` (page index), `model_chat.py` (Qwen over the relay), `scout_steps.py` (plan, choose, note, support, gaps, report), `scout_output.py` (files for the gate) |
+| `agent_scout.py` | agent scout: the model picks every step, no execution power; `HybridScout` = script breadth, then agent depth. Its parts: `agent_actions.py` (search / open / more / note ...), `agent_context.py` (status footer, loop warnings, shortening) |
+| `pagetext.py`, `ranking.py` | cleaning and comparing page text; URLs, source tiers, dedupe, first ranking |
+| `stoplist.py` | fixed child-abuse stop-list + `blocklist.txt`; used by the scout and again by the gate |
 | `engines.py`, `engines/` | engine plug-ins: one folder per engine with `engine.toml` + `parse.py` |
-| `gate.py` | host-side check of a run: schema, caps, quotes re-checked against page snapshots, stop-list, block-list; treats run.json as untrusted; makes reports inert |
+| `gate.py` | host-side check of a run: schema, caps, quotes re-checked against page snapshots, stop-list, block-list; treats run.json as untrusted; makes reports inert. Its parts: `gate_checks.py` (is a record acceptable), `gate_review.py` (source tags, cross-checks, report check), `gate_render.py` (gate.md, escaping) |
 | `extras.py`, `deps/deps.lock` | page cleaner (trafilatura) + reranker (MiniLM-L-6 ONNX), hash-checked, unpacked inside the scout VM; files live in `/mnt/shared/AI/vm/deepscout-deps` |
 | `sources.toml` | source-quality lists for the gate (official / outlet / ngo / project / blog) |
-| `blocklist.txt` | Aman's own block patterns (`[category] regex` per line); the child-abuse list in `scout.py` is fixed |
+| `blocklist.txt` | Aman's own block patterns (`[category] regex` per line); the child-abuse list in `stoplist.py` is fixed |
 | `research.py` | cachy integration (`cachy-research run / show / approve / build / prune`): scout VM, gate, approval, no-network builder VM |
 | `bench_s6.py`, `eval/` | evaluation runs over the 40 questions; `eval/answer_keys.json` + `eval/score.py` measure coverage of known facts |
 | `searxng/` | install and start scripts for the SearXNG VM |
@@ -37,7 +39,7 @@ Next agent: start with [HANDOFF.md](HANDOFF.md).
 
 ## Tests
 
-    python3 -I -B tests/test_search.py     # 170 checks
+    python3 -I -B tests/test_search.py     # 174 checks (in tests/search_*_tests.py)
     python3 -I -B tests/test_upgrades.py   # 70 checks
     python3 -I -B tests/test_redteam.py    # 6 checks
     ./lint.sh                              # ruff (pyflakes) + shellcheck; needs both on PATH

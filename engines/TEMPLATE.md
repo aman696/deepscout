@@ -16,7 +16,7 @@ search_url = "http://example.onion/search?q={q}"   # must include {q}, http(s) o
 ## Optional Keys
 
 - `enabled = true` (default `true`; set `false` to keep shipped but disabled)
-- `filtered = false` (whether upstream filters abuse content; `scout.py` always applies local `blocklist.txt` + `ABUSE` regex regardless)
+- `filtered = false` (whether upstream filters abuse content; `stoplist.py` always applies local `blocklist.txt` + `ABUSE` regex regardless)
 - `label = "verified"` (default `""`; e.g., SecureDrop directory)
 - `max_age_days = 7` (skip results whose `last_seen` is older than N days)
 - `session_cookies = false` (keep `false` unless an engine requires a CSRF/form cookie)
@@ -36,4 +36,4 @@ Return a list of dicts with:
 
 1. Verify over live Tor/WARP that the engine returns real results without JS/CAPTCHA.
 2. Check for phishing/market/abuse ad spam and confirm `filtered` is set honestly.
-3. Add a fixture-based parser test to `tests/test_search.py` and run `python3 tests/test_search.py`.
+3. Add a fixture-based parser test to `tests/search_engine_tests.py` and run `python3 tests/test_search.py`.
