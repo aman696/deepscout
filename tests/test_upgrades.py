@@ -267,6 +267,33 @@ with tempfile.TemporaryDirectory() as td:
     check('stoplist: other patterns stay blocked on reporting sites',
           all(S.blocked(t, 'https://en.wikipedia.org/wiki/X') == 'child-abuse' for t in ['pthc archive', 'csam links', news + ' preteen porn']))
 
+    # 12b. Real HTTP client: redirects are followed, error pages are errors (a test proxy answers for site.example)
+    import http.server, threading, urllib.error
+    from unittest import mock
+    class Px(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *x): pass
+        def do_GET(self):
+            path = self.path.split('site.example', 1)[-1]
+            self.send_response({'/blog': 301, '/lan': 302, '/gone': 404}.get(path, 200))
+            if path in ('/blog', '/lan'): self.send_header('Location', '/blog/' if path == '/blog' else 'http://127.0.0.1/x')
+            self.send_header('Content-Type', 'text/html'); self.end_headers(); self.wfile.write(f'<html><body>page {path}</body></html>'.encode())
+    psrv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Px); threading.Thread(target=psrv.serve_forever, daemon=True).start()
+    ht = S.Scout({'question': 'q', 'network': 'warp', 'profile': 'short'}, td / 'http', engines={}, extras=FakeExtras())
+    def status_of(path):
+        try: r = ht._http_get('http://site.example' + path, 5); return r[3], r[0]
+        except urllib.error.HTTPError as e: return e.code, ''
+    with mock.patch.dict(os.environ, {'http_proxy': f'http://127.0.0.1:{psrv.server_address[1]}', 'no_proxy': ''}):
+        got = {x: status_of(x) for x in ('/blog', '/gone', '/lan', '/ok')}
+    psrv.shutdown()
+    check('http: redirects are followed to the final page', got['/blog'] == ('http://site.example/blog/', '<html><body>page /blog/</body></html>'), got)
+    check('http: 404 is an error, not page text; redirect to loopback refused', got['/gone'][0] == 404 and got['/lan'][0] == 302 and 'page /ok' in got['/ok'][1], got)
+    # 12c. Forums (Discourse) keep the readable text in <noscript>
+    para = 'The November release brings a new kernel and installer changes. ' * 6
+    ns = S.Scout({'question': 'q', 'network': 'warp', 'profile': 'short'}, td / 'ns', engines={}, extras=FakeExtras(),
+                 fetcher=lambda u, t: (f'<html><head><title>T</title></head><body><script>x</script><noscript><div><p>{para}</p></div></noscript></body></html>', 'text/html', 900))
+    lg = ns.load({'url': 'https://forum.example.org/t/1', 'title': 'T', 'kind': 'web', 'snippet': '', 'label': '', 'engine': 'x'})
+    check('scout: text inside <noscript> is used when the page has no other text', bool(lg) and 'November release' in lg[1], [e for e in ns.events if e['kind'] == 'fetch_failed'])
+
     # 13. Phase 0: all_json multi-action detection + deterministic loop breaker
     multi = S.all_json('{"thought":"open","action":"open","args":{"id":"R1"}}\n{"thought":"save","action":"note","args":{"page":"P1"}}')
     check('phase0: all_json finds multiple JSON action objects', len(multi) == 2 and multi[0]['action'] == 'open' and multi[1]['action'] == 'note', multi)

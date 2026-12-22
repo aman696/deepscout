@@ -353,6 +353,7 @@ class Scout:
         for h in (urllib.request.ProxyHandler(), urllib.request.UnknownHandler(),
                   urllib.request.HTTPHandler(), urllib.request.HTTPSHandler(context=ctx),
                   urllib.request.HTTPDefaultErrorHandler(), NoDowngrade(),
+                  urllib.request.HTTPErrorProcessor(),       # without it no redirect is followed and 403/404 pages count as text
                   urllib.request.HTTPCookieProcessor(self.cookies)):
             opener.add_handler(h)
         req = urllib.request.Request(url, headers={'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.5',
@@ -746,6 +747,8 @@ class Scout:
         title = (doc.find('title').text() if doc and doc.find('title') else cand['title'])[:300]
         if archive_date: title = f'[Archived {archive_date}] {title}'[:300]
         text = doc.find('body').text('\n') if doc and doc.find('body') else (doc.text('\n') if doc else raw)
+        if doc and len(' '.join(text.split())) < MIN_TEXT:                # forums (Discourse) keep the readable page in <noscript>
+            text = '\n'.join([text] + [n.text('\n') for n in doc.find_all('noscript')]).strip()
         cat = blocked(title + ' ' + text, url)                                 # scan the full page text, not just the first 20k chars
         if cat:
             self.blocked_counts[cat] = self.blocked_counts.get(cat, 0) + 1
