@@ -11,8 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 FILES = {'dossier.jsonl': 5 * 2**20, 'searches.jsonl': 10 * 2**20, 'pages.jsonl': 5 * 2**20, 'report.md': 512 * 2**10,
-         'run.json': 2**20, 'transcript.jsonl': 40 * 2**20, 'snapshots.jsonl': 20 * 2**20,
-         'js_needed.jsonl': 256 * 2**10, 'js_snapshots.jsonl': 10 * 2**20}
+         'run.json': 2**20, 'transcript.jsonl': 40 * 2**20, 'snapshots.jsonl': 20 * 2**20}
 CTRL = re.compile(r'[\x00-\x08\x0b-\x0d\x0e-\x1f\x7f-\x9f\u061c\u2028-\u202e\u2066-\u2069]')
 # Strip LRM/RLM (U+200E/U+200F) at render time only: they occur normally in Arabic/Hebrew/Persian web text.
 RENDER_CTRL = re.compile(r'[\x00-\x08\x0b-\x0d\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]')
@@ -35,7 +34,7 @@ ISO_FETCHED_RE = re.compile(r'^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:
 ZW_STRIP = re.compile(r'[\u200b-\u200f\u00ad\ufeff]')
 # The content stop-list is enforced here too: the scout VM is untrusted, so its own filter is not enough.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from scout import blocked, norm    # noqa: E402  (host copies of scout.py and blocklist.txt, not the VM's)
+from scout import LEGAL_TERM, blocked, norm    # noqa: E402  (host copies of scout.py and blocklist.txt, not the VM's)
 CAPS = {'claim': 2000, 'quote': 4000, 'url': 2000, 'title': 300, 'fetched': 32, 'published': 32, 'lang': 16, 'translation': 2000, 'tier': 24}
 _SRC = Path(__file__).resolve().parent / 'sources.toml'
 SOURCES = tomllib.loads(_SRC.read_text()) if _SRC.exists() else {}
@@ -154,7 +153,7 @@ def check_note(n):
     if n['kind'] not in ('web', 'onion') or n['net'] not in ('warp', 'tor', 'internet'): return 'kind/net: bad'
     if n['verified'] is not True: return 'quote not verified against the page'
     check_fields = [n['claim'], n['quote'], n['title'], n['url']] + ([n['translation']] if 'translation' in n else [])
-    cat = blocked(ZW_STRIP.sub('', ' '.join(check_fields)))
+    cat = blocked(ZW_STRIP.sub('', ' '.join(check_fields)), n['url'])
     if cat: return f'block-list ({cat})'
     for k in ('claim', 'quote', 'title', 'url', 'fetched', 'translation', 'published', 'lang', 'tier'):
         if k not in n: continue
@@ -184,7 +183,7 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
         if not isinstance(res['files'].get(req_file), int):
             res['refused'].append(dict(file=req_file, why='missing required file'))
             res['ok'] = False
-    snapshots = {}
+    snapshots = {}; page_texts = []
     has_snapshots = isinstance(res['files'].get('snapshots.jsonl'), int)
     if has_snapshots:
         for li, line in enumerate((raw / 'snapshots.jsonl').read_text('utf-8', 'replace').splitlines(), 1):
@@ -203,12 +202,15 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
                 res['refused'].append(dict(file='snapshots.jsonl', line=li, why='duplicate page_sha256'))
                 res['ok'] = False
                 continue
-            cat = blocked(ZW_STRIP.sub('', sn['text']))
+            cat = blocked(ZW_STRIP.sub('', sn['text']), str(sn.get('url') or ''))
             tp = text_problem(sn['text'])
             if cat or tp:
                 res['refused'].append(dict(file='snapshots.jsonl', line=li, why=f'block-list ({cat})' if cat else tp))
                 continue
             snapshots[sha_k] = (norm(sn['text']), str(sn.get('url') or ''))
+            su = urlsplit(str(sn.get('url') or ''))
+            if su.scheme in ('http', 'https') and su.hostname and len(sn['url']) <= CAPS['url'] and not text_problem(sn['url']):
+                page_texts.append(dict(url=sn['url'], text=RENDER_CTRL.sub('', sn['text'])))
     notes = []
     if isinstance(res['files'].get('dossier.jsonl'), int):
         for i, line in enumerate((raw / 'dossier.jsonl').read_text('utf-8', 'replace').splitlines(), 1):
@@ -230,7 +232,10 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
     report = ''
     if isinstance(res['files'].get('report.md'), int):
         report = (raw / 'report.md').read_text('utf-8', 'replace')
-        p = text_problem(report) or (f'block-list ({blocked(ZW_STRIP.sub("", report))})' if blocked(ZW_STRIP.sub('', report)) else None)
+        # The report may use the legal term only if an accepted note from a reporting site does.
+        src = next((n['url'] for n in notes if LEGAL_TERM.search(n['claim'] + ' ' + n['quote'])), '')
+        cat = blocked(ZW_STRIP.sub('', report), src)
+        p = text_problem(report) or (f'block-list ({cat})' if cat else None)
         if p:
             res['refused'].append(dict(file='report.md', why=p))
             res['ok'] = False
@@ -285,16 +290,6 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
         if not n.get('published') and n['url'] in pages_meta and pages_meta[n['url']].get('published'):
             yr = page_year(pages_meta[n['url']]['published'])
             if yr and ref_year - yr > STALE_YEARS: stale_pages.setdefault(n['url'], str(pages_meta[n['url']]['published'])[:10])
-    js_rendered = 0
-    if isinstance(res['files'].get('js_snapshots.jsonl'), int):
-        for line in (raw / 'js_snapshots.jsonl').read_text('utf-8', 'replace').splitlines():
-            if not line.strip(): continue
-            try:
-                jsn = json.loads(line)
-                if isinstance(jsn, dict) and jsn.get('ok') and isinstance(jsn.get('text'), str):
-                    js_rendered += 1
-            except ValueError:
-                pass
     mc_res = None
     if minicheck or minicheck_scorer is not None:
         import verifier as V
@@ -302,13 +297,14 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
     sites = Counter(urlsplit(n['url']).hostname for n in notes)
     tags = {urlsplit(n['url']).hostname: source_tag(n['url'], n['label']) for n in notes}
     confirmed = cross_check(notes)
+    res['unread'] = clean_unread(run.get('unread'))
     contradictions = find_contradictions(notes)
     checks = report_check(report, notes, run.get('question', '')) if report else []
     res.update(notes=len(notes), refused_notes=sum(1 for r in res['refused'] if r['file'] == 'dossier.jsonl'),
                kinds=dict(Counter(n['kind'] for n in notes)), labels=dict(Counter(n['label'] or 'none' for n in notes)),
                sites=dict(sites.most_common()), source_tags=tags, confirmed_by={f'n{k}': v for k, v in confirmed.items()},
                multi_source_notes=sum(1 for v in confirmed.values() if v), contradictions=contradictions, report_check=checks,
-               snapshot_verified=bool(has_snapshots), stale_pages=stale_pages, js_rendered=js_rendered, minicheck=mc_res,
+               snapshot_verified=bool(has_snapshots), stale_pages=stale_pages, minicheck=mc_res,
                dossier_version=run.get('dossier_version', 1),
                run={k: run.get(k) for k in ('dossier_version', 'exit_ip', 'status', 'profile', 'network', 'rounds', 'used_queries',
                'pages', 'notes', 'rejected_quotes', 'unsupported_notes', 'mbytes', 'model_calls', 'tokens', 'seconds', 'engines', 'engine_errors', 'blocked_hosts', 'timing', 'extras', 'pages_cleaned')})
@@ -318,9 +314,25 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
         for n in notes: f.write(json.dumps(n, ensure_ascii=False) + '\n')
     (out / 'report.md').write_text(safe_report(report))
     res['clean_sha256'] = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(out.iterdir())}
+    # Full text of the pages that passed, for the answer model on the host. Beside clean/, so it never reaches a builder VM.
+    pt = ''.join(json.dumps(p, ensure_ascii=False) + '\n' for p in page_texts)
+    (out.parent / 'page_texts.jsonl').write_text(pt)
+    res['page_texts'] = dict(n=len(page_texts), sha256=hashlib.sha256(pt.encode()).hexdigest())
     (out.parent / 'gate.json').write_text(json.dumps(res, indent=1))     # reports sit beside clean/, in the job folder
     (out.parent / 'gate.md').write_text(render(res, notes, report))
     return res
+
+
+def clean_unread(rows):
+    """Results the scout found but did not read, for the answer model: only well-formed ones that pass the text checks."""
+    out = []
+    for u in rows if isinstance(rows, list) else []:
+        if not isinstance(u, dict) or not all(isinstance(u.get(k), str) for k in ('title', 'url', 'kind', 'why')): continue
+        if len(u['title']) > 200 or len(u['url']) > 300 or not re.match(r'https?://[^\s/]', u['url']): continue
+        if u['why'] not in ('not opened', 'could not be loaded') or u['kind'] not in ('web', 'onion'): continue
+        if text_problem(u['title']) or CTRL.search(u['url']) or blocked(u['title'] + ' ' + u['url'], u['url']): continue
+        out.append({k: u[k] for k in ('title', 'url', 'kind', 'why')})
+    return out[:10]
 
 
 def _defang_urls(t):
@@ -362,7 +374,6 @@ def render(res, notes, report):
         tm = r['timing']
         L.append(f'- Time: Qwen {safe(tm.get("model_s"))} s, waiting for the network {safe(tm.get("net_wait_s"))} s, other {safe(tm.get("other_s"))} s; extras {safe(r.get("extras"))}; pages cleaned {safe(r.get("pages_cleaned"))}')
     if res.get('stale_pages'): L.append(f'- Stale pages (>{STALE_YEARS}y old): {len(res["stale_pages"])}')
-    if res.get('js_rendered'): L.append(f'- JS fallback pages rendered (Lightpanda sibling VM): {res["js_rendered"]}')
     mc = res.get('minicheck')
     if isinstance(mc, dict):
         if mc.get('status') == 'ok':
@@ -400,4 +411,4 @@ def render(res, notes, report):
 if __name__ == '__main__':
     use_mc = '--minicheck' in sys.argv[2:]
     r = gate(sys.argv[1], minicheck=use_mc)
-    print(json.dumps({k: r[k] for k in ('ok', 'notes', 'refused_notes', 'kinds', 'sites', 'js_rendered')}, indent=1))
+    print(json.dumps({k: r[k] for k in ('ok', 'notes', 'refused_notes', 'kinds', 'sites')}, indent=1))

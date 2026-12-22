@@ -11,6 +11,21 @@ outlet = ["bbc.com", "bbc.co.uk", "nytimes.com", "theguardian.com", "propublica.
           "voanews.com", "france24.com", "lemonde.fr", "spiegel.de", "zeit.de", "aftonbladet.se", "nrk.no", "dr.dk",
           "bellingcat.com", "occrp.org", "icij.org", "cpj.org", "rsf.org", "niemanlab.org", "cjr.org", "poynter.org"]
 
+# Encyclopedias and industry bodies: treated as reporting sites by the content stop-list (scout.py), tag unchanged.
+reference = ["wikipedia.org", "apwg.org"]
+
+# Official onion addresses of reporting sites. Each was read on the publisher's own clear-web site on 2026-12-22
+# (Onion-Location header, or its announcement page). Add one only after checking it there the same way.
+onion_reporting = [
+  "bbcnewsd73hkzno2ini43t4gblxvycyac5aw4gnv7t2rccijh7745uqd.onion", "bbcweb3hytmzhn5d532owbu6oqadra5z3ar726vq5kgwwn6aucdccrad.onion",   # BBC
+  "p53lf57qovyuvwsc6xnrppyply3vtqm7l6pcobkmyqsiofyeznfu5uqd.onion",    # ProPublica
+  "dwnewsgngmhlplxy6o2twtfgjnrnjxbegbwqx6wnotdhkzt562tszfid.onion",    # DW
+  "rferlo2zxgv23tct66v45s5mecftol5vod3hf4rqbipfp46fqu2q56ad.onion",    # RFE/RL
+  "voanews5aitmne6gs2btokcacixclgfl43cv27sirgbauyyjylwpdtqd.onion",    # VOA
+  "bellcatmbguthn3age23lrbseln2lryzv3mt7whis7ktjw4qrestbzad.onion",    # Bellingcat
+  "amnestyl337aduwuvpf57irfl54ggtnuera45ygcxzuftwxjvvmpuzqd.onion",    # Amnesty International
+]
+
 ngo = ["amnesty.org", "hrw.org", "accessnow.org", "article19.org", "freedomhouse.org", "citizenlab.ca", "privacyinternational.org",
        "frontlinedefenders.org", "globalvoices.org", "edri.org", "whistleblowersblog.org", "whistleblower.org",
        "transparency.org", "internetfreedom.in", "sflc.in"]

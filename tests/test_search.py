@@ -788,16 +788,7 @@ check('engines: wikipedia JSON API works in both modes when enabled and strips h
       not ENG_ALL['wikipedia'].cfg['enabled']
       and ENG_ALL['wikipedia'].search(lambda u: json.dumps({'query': {'search': [{'title': 'SecureDrop', 'snippet': '<span class="searchmatch">SecureDrop</span> whistleblower platform'}]}}), 'SecureDrop')[0]['snippet'] == 'SecureDrop whistleblower platform')
 
-# 14. Library FTS5, host snapshot verification, auto page-2 fallback, domain diversity, offline replay_bench
-import library as LIB
-lib_db = tmp / 'lib.db'
-lib = LIB.Library(lib_db)
-added = lib.add_dossier(tmp / 'gate-v2-clean', tag='securedrop')
-hits_lib = lib.search('Guardian SecureDrop', limit=5)
-lib.close()
-check('library: indexes approved gated dossier and retrieves matching notes via FTS5',
-      added >= 1 and hits_lib and any('Guardian' in h['claim'] or 'onion' in h['claim'] for h in hits_lib), (added, hits_lib))
-
+# 14. Host snapshot verification, auto page-2 fallback, domain diversity, offline replay_bench
 # Host snapshot re-verification: genuine note survives, fabricated quote refused even when verified=True
 snap_dir = tmp / 'snap-run'; snap_dir.mkdir(parents=True, exist_ok=True)
 snap_notes = [dict(id=1, claim='Real claim', quote='exact quote on page', url='https://a.org/1', title='T', page_sha256='1' * 64,

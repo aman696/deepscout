@@ -10,8 +10,9 @@ Outputs in OUT (exported by the host, then checked by gate.py): dossier.jsonl, s
 
 Usage (in the guest): python3 scout.py JOB.json OUTDIR
 """
-import hashlib, http.cookiejar, json, os, re, sqlite3, ssl, sys, threading, time, tomllib, urllib.error, urllib.request
+import hashlib, http.cookiejar, json, os, re, sqlite3, ssl, sys, threading, time, tomllib, urllib.error, urllib.request, zlib
 from concurrent.futures import ThreadPoolExecutor
+from itertools import zip_longest
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
@@ -66,7 +67,7 @@ def detect_lang(text):
         if len(s & {'los', 'las', 'que', 'una', 'para', 'con', 'por'}) >= 3: return 'es'
     return ''
 # Fixed, not configurable: pages or queries matching child-abuse indicators are dropped unread and the site blocked.
-ABUSE = re.compile(r'\b(child\s*porn\w*|c\.?p\.?\s*links?|pthc|jail\s*bait|preteen\s*(sex|nude|porn)|under\s*age\s*(sex|nude|porn)|'
+ABUSE = re.compile(r'\b(child\s*porn\w*|c\.?p\.?\s*links?|cp[\s_-]*porn|pthc|jail\s*bait|preteen\s*(sex|nude|porn)|under\s*age\s*(sex|nude|porn)|'
                    r'lolita\s*(sex|nude|porn|bbs)|toddler\s*(sex|porn)|kid(s|die)?\s*porn|csam\s*(links?|shop|market|videos?))\b', re.I)
 
 
@@ -92,9 +93,24 @@ def load_blocklist(path):
 BLOCKLIST = load_blocklist(HERE / 'blocklist.txt')
 
 
-def blocked(text):
+# News, government, NGO and Wikipedia pages use the legal term when they report on crime. Only that term, and only on these
+# sites or their official onion mirrors (sources.toml), is not a reason to block. Queries, other onion sites and all other
+# patterns are never exempt.
+LEGAL_TERM = re.compile(r'\bchild\s*porn(ography)?\b', re.I)
+_SRC = HERE / 'sources.toml'
+SOURCES = tomllib.loads(_SRC.read_text()) if _SRC.exists() else {}
+REPORTING = tuple(d for k in ('official_tlds', 'outlet', 'ngo', 'reference') for d in SOURCES.get(k, []))
+
+
+def reporting_site(url):
+    sp = urlsplit(url or ''); h = (sp.hostname or '').lower()
+    if h.endswith('.onion'): return any(h == d or h.endswith('.' + d) for d in SOURCES.get('onion_reporting', []))
+    return sp.scheme == 'https' and any(h == d or h.endswith('.' + d) for d in REPORTING)
+
+
+def blocked(text, url=''):
     """The category that blocks this text, or None. The fixed child-abuse list always applies first."""
-    if ABUSE.search(text): return 'child-abuse'
+    if ABUSE.search(LEGAL_TERM.sub(' ', text) if reporting_site(url) else text): return 'child-abuse'
     for cat, rx in BLOCKLIST:
         if rx.search(text): return cat
     return None
@@ -128,6 +144,12 @@ PUNCT = str.maketrans({'\u2018': "'", '\u2019': "'", '\u201a': "'", '\u201b': "'
                        '\u201c': '"', '\u201d': '"', '\u201e': '"', '\u2033': '"', '\u00ab': '"', '\u00bb': '"',
                        '\u2010': '-', '\u2011': '-', '\u2012': '-', '\u2013': '-', '\u2014': '-', '\u2212': '-',
                        '\u00a0': ' ', '\u202f': ' ', '\u2009': ' ', '\u200b': '', '\u00ad': '', '\u2026': '...'})
+
+
+def clean_text(s):
+    """Page text without the characters gate.py refuses: PDF line ends become newlines, other controls and bidi marks go."""
+    s = re.sub(r'\r\n?|[\x85\u2028\u2029]', '\n', s)
+    return re.sub(r'[\u061c\u202a-\u202e\u2066-\u2069]', '', re.sub(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]', ' ', s))
 
 
 def norm(s):
@@ -212,8 +234,6 @@ def parse_onion_location(value):
     return m.group(0)[:2000] if m else None
 
 
-_SRC_FILE = HERE / 'sources.toml'
-SOURCES = tomllib.loads(_SRC_FILE.read_text()) if _SRC_FILE.exists() else {}
 TRACKING_PARAMS = {'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'fbclid', 'gclid', 'mc_cid', 'mc_eid', 'ref', 'ref_src', 'igsh'}
 DATE_RE = re.compile(r'(?:^|[^0-9])(20\d{2}-\d{2}-\d{2})(?:$|[^0-9])')
 
@@ -296,15 +316,7 @@ class Scout:
         self.extras = extras if extras is not None else X.Extras(HERE / 'deps')
         self.cleaned = 0; self.dead_engines = set(); self.seen_simhashes = {}; self.mirrors_skipped = 0
         self.wayback_used = 0; self.archived_pages = 0; self.exit_ip = ''; self._onion_locs = {}
-        self.js_needed = []
-        self.prior_notes = []
-        pp = HERE / 'prior_notes.json'
-        if pp.is_file():
-            try:
-                pn = json.loads(pp.read_text('utf-8', 'replace'))
-                if isinstance(pn, list): self.prior_notes = pn[:15]
-            except ValueError:
-                pass
+        self.outcome = {}; self.unread = []                   # what became of each result; matching ones never read
         self.t0 = clock(); self.bytes = 0; self.tokens = {'prompt': 0, 'completion': 0}; self.calls = 0
         self.used = {'web': 0, 'onion': 0}; self.pages = {}; self.notes = []; self.searches = []; self.round = 0
         self.blocked_hosts = set(); self.events = []; self.rejected_quotes = 0; self.unsupported = 0; self.blocked_counts = {}
@@ -342,6 +354,7 @@ class Scout:
         for h in (urllib.request.ProxyHandler(), urllib.request.UnknownHandler(),
                   urllib.request.HTTPHandler(), urllib.request.HTTPSHandler(context=ctx),
                   urllib.request.HTTPDefaultErrorHandler(), NoDowngrade(),
+                  urllib.request.HTTPErrorProcessor(),       # without it no redirect is followed and 403/404 pages count as text
                   urllib.request.HTTPCookieProcessor(self.cookies)):
             opener.add_handler(h)
         req = urllib.request.Request(url, headers={'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.5',
@@ -354,6 +367,7 @@ class Scout:
             ol = parse_onion_location(r.headers.get('Onion-Location')) or ''
             data = r.read(PAGE_CAP + 1)
             if len(data) > PAGE_CAP: data = data[:PAGE_CAP]
+            if data.startswith(b'\x1f\x8b'): data = zlib.decompressobj(31).decompress(data, PAGE_CAP)   # Wayback sends the original gzip body
             if ctype == 'application/pdf' or data.startswith(b'%PDF-'):
                 if not allow_pdf: raise ValueError('content type application/pdf not allowed (text only)')
                 extracted = self.extras.extract_pdf(data)
@@ -403,6 +417,10 @@ class Scout:
 
     def order(self, question, cands):
         """Rank candidates with RRF + authority tier (sources.toml) + multi-engine consensus + cross-encoder."""
+        kinds = list(dict.fromkeys(c['kind'] for c in cands))
+        if len(kinds) > 1:                             # web and onion results each get their own places in the reranker
+            lists = [self.order(question, [c for c in cands if c['kind'] == k]) for k in kinds]
+            return [c for row in zip_longest(*lists) for c in row if c]
         base = rank(question, cands)
         rr = self.extras.rr if self.extras else None
         if not rr or len(base) < 2: return base
@@ -417,7 +435,7 @@ class Scout:
         rr_rank = {i: r for r, i in enumerate(rr_order)}
         adj = []
         for i, c in enumerate(top):
-            tier = source_tier(c['url'], c.get('label', ''))
+            tier = topic_tier(question, c)
             rrf = (2.0 / (20 + rr_rank[i])) + (0.4 / (20 + i))
             bonus = (0.015 * TIER_BOOST.get(tier, 0.0)
                      + 0.01 * (c.get('consensus', 1) - 1)
@@ -481,7 +499,7 @@ class Scout:
             if isinstance(err, BudgetSpent): raise err
             kept = []
             for r in res:
-                cat = blocked(r['title'] + ' ' + r['snippet'] + ' ' + r['url'])
+                cat = blocked(r['title'] + ' ' + r['snippet'] + ' ' + r['url'], r['url'])
                 if cat: self.blocked_counts[cat] = self.blocked_counts.get(cat, 0) + 1
                 else: kept.append(r)
             res = kept
@@ -521,24 +539,16 @@ class Scout:
         return temp, eff
 
     # ---------------------------------------------------------------- Qwen
-    def _relay_chat_full(self, messages, max_tokens, task=None, tools=None, tool_choice=None, parallel_tool_calls=None):
+    def _relay_chat(self, messages, max_tokens, task=None):
         temp, eff = self.llm_profile(task)
         payload = {'model': MODEL, 'messages': messages, 'max_tokens': max_tokens, 'temperature': temp,
                    'reasoning_effort': eff, 'chat_template_kwargs': {'enable_thinking': eff != 'off'}}
-        if tools is not None:
-            payload['tools'] = tools
-            if tool_choice is not None: payload['tool_choice'] = tool_choice
-            if parallel_tool_calls is not None: payload['parallel_tool_calls'] = bool(parallel_tool_calls)
         body = json.dumps(payload).encode()
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))      # the relay is local, never proxied
         req = urllib.request.Request(RELAY, data=body, headers={'Content-Type': 'application/json'})
         with opener.open(req, timeout=900) as r: j = json.loads(r.read())
         u = j.get('usage') or {}
-        return j['choices'][0]['message'], u.get('prompt_tokens', 0), u.get('completion_tokens', 0)
-
-    def _relay_chat(self, messages, max_tokens, task=None):
-        msg, pt, ct = self._relay_chat_full(messages, max_tokens, task=task)
-        return msg.get('content') or '', pt, ct
+        return j['choices'][0]['message'].get('content') or '', u.get('prompt_tokens', 0), u.get('completion_tokens', 0)
 
     def _call_chat(self, msgs, max_tokens, task=None):
         if self.chat == self._relay_chat:
@@ -696,7 +706,7 @@ class Scout:
 
     def load(self, cand):
         """Fetch and parse one page (onion https -> http retry). Returns (page, text, doc) or None; logs why it failed."""
-        url = cand['url']
+        url = cand['url']; self.outcome[url] = 'skipped'
         tries = [url]
         sp = urlsplit(url); onion = (sp.hostname or '').endswith('.onion')
         if sp.scheme == 'https' and onion:
@@ -727,7 +737,7 @@ class Scout:
                 raw, url, archive_date = wb
                 self.archived_pages += 1
                 self.event('archive_fallback', url=cand['url'][:200], archive_date=archive_date, archive_url=url[:200])
-        if raw is None: return None
+        if raw is None: self.outcome[cand['url']] = 'could not be loaded'; return None
         # Post-redirect deduplication: Excavator click-throughs and aliases can land on an already-read URL.
         if url in self.pages or any(url.rstrip('/').lower() == p.rstrip('/').lower() for p in self.pages):
             self.event('duplicate_url_skipped', url=url[:200]); return None
@@ -735,16 +745,16 @@ class Scout:
         title = (doc.find('title').text() if doc and doc.find('title') else cand['title'])[:300]
         if archive_date: title = f'[Archived {archive_date}] {title}'[:300]
         text = doc.find('body').text('\n') if doc and doc.find('body') else (doc.text('\n') if doc else raw)
-        cat = blocked(title + ' ' + text)                                 # scan the full page text, not just the first 20k chars
+        if doc and len(' '.join(text.split())) < MIN_TEXT:                # forums (Discourse) keep the readable page in <noscript>
+            text = '\n'.join([text] + [n.text('\n') for n in doc.find_all('noscript')]).strip()
+        title, text = clean_text(title), clean_text(text)
+        cat = blocked(title + ' ' + text, url)                                 # scan the full page text, not just the first 20k chars
         if cat:
             self.blocked_counts[cat] = self.blocked_counts.get(cat, 0) + 1
+            self.outcome[cand['url']] = 'blocked'
             self.blocked_hosts.add(urlsplit(url).hostname); self.event('page_blocked', host=urlsplit(url).hostname, category=cat); return None
         if len(' '.join(text.split())) < MIN_TEXT:
-            low = (raw or '')[:50000].lower()
-            if '<script' in low and re.search(r'id=["\'](?:root|app|__next)["\']|<noscript\b|window\.__initial_state__', low):
-                if len(self.js_needed) < 10 and not any(x['url'] == url for x in self.js_needed):
-                    self.js_needed.append({'url': url[:2000], 'title': title[:200], 'kind': 'onion' if onion else 'web'})
-                    self.event('js_needed', url=url[:200])
+            self.outcome[cand['url']] = 'could not be loaded'
             self.event('fetch_failed', url=url, why='almost no text (JavaScript-only or error page)'); return None
         meta_date = extract_page_date(raw, doc); meta_author = ''; meta_lang = ''
         if doc and self.extras and self.extras.trafilatura:           # main text only: no menus, footers or cookie banners
@@ -755,7 +765,7 @@ class Scout:
                 meta_author = meta.get('author') or ''
                 meta_lang = meta.get('lang') or ''
             n_main, n_full = len(' '.join((main or '').split())), len(' '.join(text.split()))
-            if n_main >= MIN_TEXT and n_main >= 0.3 * n_full: text = main; self.cleaned += 1   # not when it throws away most of the page (lists, directories)
+            if n_main >= MIN_TEXT and n_main >= 0.3 * n_full: text = clean_text(main); self.cleaned += 1   # not when it throws away most of the page (lists, directories)
         if not meta_lang: meta_lang = detect_lang(text)
         # Near-duplicate / mirror collapse (e.g. cloned .onion sites).
         sh = simhash64(text) if len(text) >= 400 else 0
@@ -787,7 +797,7 @@ class Scout:
                     simhash=f'{sh:016x}' if sh else '', onion_location=ol or '', archive_date=archive_date or '',
                     published=meta_date or archive_date or '', author=meta_author[:120], lang=meta_lang[:16],
                     tier=source_tier(url, cand.get('label', '')))
-        self.pages[url] = page
+        self.pages[url] = page; self.outcome[cand['url']] = 'read'
         self.db.execute('INSERT INTO pages VALUES (?, ?, ?)', (url, title, text))
         self.index_page(url, text)
         return page, text, doc
@@ -805,23 +815,6 @@ class Scout:
         except Exception as x:
             self.event('exit_ip_failed', why=f'{x.__class__.__name__}: {str(x)[:100]}')
         return self.exit_ip
-
-    def probe_onion_liveness(self, cands, limit=6, timeout=8):
-        """Parallel short probe of onion search candidates; dead hosts are pushed behind live ones."""
-        onions = [c for c in cands if c.get('kind') == 'onion'][:limit]
-        if not onions: return cands
-        def alive(c):
-            try:
-                self.fetch_raw(c['url'], timeout)
-                return True
-            except Exception:
-                return False
-        with ThreadPoolExecutor(max_workers=min(4, len(onions)), thread_name_prefix='probe') as pool:
-            flags = dict(zip([c['url'] for c in onions], pool.map(alive, onions)))
-        live = [c for c in cands if flags.get(c['url'], True)]
-        dead = [c for c in cands if not flags.get(c['url'], True)]
-        if dead: self.event('onion_liveness', live=len(onions) - len(dead), dead=len(dead))
-        return live + dead
 
     def _summarize_slice(self, task, question, title, url, view, lang=''):
         lang_hint = (' If the quote is NOT in English, keep "quote" verbatim in the original language and add "translation" in English.'
@@ -918,7 +911,6 @@ class Scout:
                 for od in getattr(self, 'discovered_onions', []):
                     if od['url'] not in self.pages: cands.append(od)
                 cands = self.order(q, dedupe(cands))
-                if self.job.get('onion_liveness_check'): cands = self.probe_onion_liveness(cands)
                 kinds = [k for k in ('web', 'onion') if any(c['kind'] == k for c in cands)]
                 round_budget = min(self.budget['pages'] - len(self.pages), self.budget['pages'] // max(1, self.budget['rounds']))
                 share = max(1, round_budget // max(1, len(kinds)))
@@ -1015,10 +1007,8 @@ class Scout:
                     nb = len(rec.encode('utf-8'))
                 snaps.append(rec); used_b += nb
             (self.out / 'snapshots.jsonl').write_text(''.join(snaps), 'utf-8')
-        if self.js_needed:
-            jl('js_needed.jsonl', self.js_needed)
         (self.out / 'report.md').write_text(rep)
-        run = dict(dossier_version=DOSSIER_VERSION, question=self.job['question'], profile=self.job.get('profile', 'short'),
+        run = dict(unread=self.unread, dossier_version=DOSSIER_VERSION, question=self.job['question'], profile=self.job.get('profile', 'short'),
                    network=self.network, exit_ip=self.exit_ip, status=status,
                    budget=self.budget, rounds=self.round, used_queries=self.used, pages=len(self.pages), notes=len(self.notes),
                    rejected_quotes=self.rejected_quotes, unsupported_notes=self.unsupported, mbytes=round(self.bytes / 2**20, 2), model_calls=self.calls,
@@ -1037,9 +1027,21 @@ class Scout:
 def per_round_ok(out, k): return sum(1 for kk, _ in out if kk == k) < 4
 
 
+SHORT_ONION = re.compile(r'https?://([a-z2-7]{4,})\.{3,}([a-z2-7]{4,})\.onion')
+
+
+def full_address(cands):
+    """Excavator gives a click-through link (often 502) and a shortened address. Use the full address another engine found."""
+    hosts = {h for c in cands for h in re.findall(r'[a-z2-7]{56}(?=\.onion)', urlsplit(c['url']).hostname or '')}
+    for c in cands:
+        m = SHORT_ONION.match(c.get('snippet') or '') if c.get('engine') == 'excavator' else None
+        host = next((h for h in hosts if h.startswith(m[1]) and h.endswith(m[2])), None) if m else None
+        yield dict(c, url=f'http://{host}.onion/') if host else c
+
+
 def dedupe(cands):
     by_key, out = {}, []
-    for c in cands:
+    for c in full_address(cands):
         key = canon_url(c['url'])
         if key in by_key:
             prev = by_key[key]
@@ -1057,13 +1059,30 @@ def dedupe(cands):
     return out
 
 
+# Words that say where to look, not what about; "onion" alone must not make a SecureDrop entry look relevant.
+GENERIC = STOP | {'the', 'and', 'for', 'onion', 'onions', 'tor', 'dark', 'deep', 'web', 'darkweb', 'darknet', 'site', 'sites', 'website',
+                  'websites', 'page', 'pages', 'link', 'links', 'official', 'http', 'https', 'www', 'com', 'org', 'search', 'find'}
+
+
+def on_topic(question, c):
+    """Does the result share a subject word with the question? SecureDrop entries also match questions on whistleblowing."""
+    text = (c['title'] + ' ' + c.get('snippet', '')).lower()
+    q = set(re.findall(r'\w{3,}', question.lower())) - GENERIC
+    return bool(q & set(re.findall(r'\w{3,}', text))) or ('securedrop' in text and bool(re.search(r'whistlebl|journalis|newsroom|newspaper', question.lower())))
+
+
+def topic_tier(question, c):
+    tier = source_tier(c['url'], c.get('label', ''))
+    return 'onion' if tier == 'onion, verified' and not on_topic(question, c) else tier
+
+
 def rank(question, cands):
     """First-pass ranking: word overlap + authority tier (sources.toml) + engine consensus + verified/warning."""
-    words = {w for w in re.findall(r'\w{3,}', question.lower())}
+    words = set(re.findall(r'\w{3,}', question.lower())); words = (words - GENERIC) or words
     def score(c):
         t = set(re.findall(r'\w{3,}', (c['title'] + ' ' + c['snippet']).lower()))
-        tier = source_tier(c['url'], c.get('label', ''))
-        return (len(words & t) + (2 if c['label'] == 'verified' else 0) - (2 if c['marked'] else 0)
+        tier = topic_tier(question, c)
+        return (len(words & t) + (2 if tier == 'onion, verified' else 0) - (2 if c['marked'] else 0)
                 + (c.get('consensus', 1) - 1) + TIER_BOOST.get(tier, 0.0))
     return sorted(cands, key=score, reverse=True)
 

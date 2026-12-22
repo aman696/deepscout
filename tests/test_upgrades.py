@@ -1,5 +1,5 @@
 """Unit tests for the 2026-12-20 deepscout upgrades (LLM profiles, fail-closed Tor HTTP,
-lang detection, exit IP, onion liveness, stale pages, HybridScout, engine/ package, eval tools, prune, stop-list)."""
+lang detection, exit IP, stale pages, HybridScout, eval tools, prune, stop-list)."""
 import hashlib, json, os, sys, tempfile, time
 from pathlib import Path
 
@@ -7,7 +7,6 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import agent_scout as A       # noqa: E402
-import engine as ENG          # noqa: E402
 import gate as G              # noqa: E402
 import research as R          # noqa: E402
 import scout as S             # noqa: E402
@@ -68,17 +67,6 @@ with tempfile.TemporaryDirectory() as td:
     sc_ip = S.Scout({'question': 'test', 'network': 'tor', 'log_exit_ip': True}, td / 's4',
                     fetcher=ip_fetch, engines={}, extras=FakeExtras())
     check('exit_ip: records IPv4 from check.torproject.org', sc_ip.record_exit_ip() == '185.220.101.42')
-
-    # 5. Onion liveness pre-check pushes dead hosts behind live ones
-    def live_fetch(url, timeout):
-        if 'dead' in url: raise OSError('timeout')
-        return 'ok', 'text/plain', 2
-    sc_lv = S.Scout({'question': 'test', 'network': 'tor'}, td / 's5', fetcher=live_fetch, engines={}, extras=FakeExtras())
-    ordered = sc_lv.probe_onion_liveness([
-        {'url': 'http://dead.onion/', 'kind': 'onion'},
-        {'url': 'http://alive.onion/', 'kind': 'onion'},
-    ])
-    check('liveness: live onion ranked ahead of dead onion', ordered[0]['url'] == 'http://alive.onion/', ordered)
 
     # 6. Long-page second slice summarization
     body = ('Paragraph about alpha privacy guidance for journalists. ' * 260) + (' UNIQUE TAIL FACT: SecureDrop uses two air-gapped servers. ' * 80)
@@ -195,31 +183,55 @@ with tempfile.TemporaryDirectory() as td:
           hst == 'complete' and len(hs.notes) == 1 and any(e['kind'] == 'hybrid_breadth_done' for e in hs.events),
           (hst, hs.notes, hs.events))
 
-    # 9. engine/ package schemas match cachyos-replica relay TOOL_PROFILES['scout']
-    defs = ENG.tool_definitions_openai()
-    names = [d['function']['name'] for d in defs]
-    expected_scout = ['search', 'open', 'read', 'find', 'note', 'verify', 'track', 'status', 'finish']
-    check('engine: OpenAI tool names match relay scout profile', names == expected_scout, names)
-    check('engine: all tool schemas order thought/evidence first',
-          all(list(d['function']['parameters']['properties'])[0] in ('thought', 'evidence') for d in defs), names)
-    eng = ENG.ResearchEngine({'question': 'SecureDrop?', 'network': 'tor', 'profile': 'short'}, td / 'eng',
-                             chat=lambda m, mt: ('{"supported":[0],"unsupported":[]}', 5, 5),
-                             fetcher=h_fetch, engines={'searxng': eng_web}, extras=FakeExtras())
-    sr = eng.execute('search', {'thought': 'find official', 'kind': 'web', 'q': 'securedrop'})
-    op = eng.execute('open', {'thought': 'read top result', 'id': sr['results'][0]['id']})
-    nt = eng.execute('note', {'thought': 'save verbatim', 'page': op['page_id'], 'notes': [
-        {'quote': 'SecureDrop is an open-source whistleblower submission system built for newsrooms worldwide.',
-         'claim': 'SecureDrop is an open-source whistleblower submission system.'}
-    ]})
-    ck = eng.execute('verify', {'evidence': 'check saved note', 'mode': 'claim', 'text': 'SecureDrop is an open-source whistleblower system'})
-    rc = eng.execute('verify', {'evidence': 'audit report', 'mode': 'report', 'text': 'SecureDrop is open-source [n1].'})
-    st = eng.execute('status', {'thought': 'check progress'})
-    eng.close()
-    check('engine: search->open->note->verify(claim+report)->status round-trip',
-          sr['ok'] and op['ok'] and nt['total_notes'] == 1 and ck['independent_sources'] == 1 and not rc['issues'] and st['notes'] == 1,
-          (sr, nt, ck, rc, st))
-    act = ENG.parse_json_action('{"thought":"go","action":"status"}')
-    check('engine: JSON-action adapter parses action cleanly', act == ('status', {'thought': 'go'}), act)
+    # 8b. A picked page that fails: the next result is tried, and the depth phase is shown the unopened results
+    rows_f = [{'url': f'https://site{i}.example/a', 'title': f'Result {i}', 'snippet': 'whistleblower system', 'kind': 'web', 'label': '', 'engine': 'searxng', 'marked': False} for i in range(6)]
+    seen_f = []
+    def f_chat(msgs, max_tokens):
+        if 'Phase 1 (breadth)' in msgs[-1]['content']: seen_f.append(msgs[-1]['content'])
+        return h_chat(msgs, max_tokens)
+    def f_fetch(url, timeout):
+        if url == tried_f[0]: raise OSError('HTTP Error 429')
+        return h_fetch(url, timeout)
+    tried_f = ['']
+    hf = A.HybridScout({'question': 'What is SecureDrop?', 'network': 'tor', 'profile': 'plain', 'wayback_fallback': False}, td / 'hyb-f',
+                       chat=f_chat, fetcher=lambda u, t: (tried_f.__setitem__(0, tried_f[0] or u), f_fetch(u, t))[1],
+                       engines={'searxng': FakeEngine('searxng', 'web', rows_f)}, extras=FakeExtras())
+    hf.run()
+    check('hybrid: after a failed page the next result is read', len(hf.pages) == 1 and any(e['kind'] == 'fetch_failed' for e in hf.events), (list(hf.pages), hf.events))
+    unread = [c['url'] for c in hf.results.values() if c['url'] not in hf.pages]
+    check('hybrid: unopened results are listed for the depth phase, failed one left out',
+          bool(seen_f) and tried_f[0] not in seen_f[0] and sum(u in seen_f[0] for u in unread) == len(unread) - 1 and 'R3 (web)' in seen_f[0], seen_f[:1])
+
+    # 8c. Ranking: "verified" helps only on topic; web and onion results do not compete for the reranker's places
+    eq = 'Epstein files dark web onion site documents leaked'
+    sdrop = [dict(url=f'http://{chr(97 + i) * 56}.onion/', title=f'Paper {i} | SecureDrop', snippet=f'Official SecureDrop instance (p{i}.securedrop.tor.onion)', kind='onion', label='verified', engine='securedrop', marked=False) for i in range(15)]
+    lib_h = 'epsteincofr3' + 'a' * 36 + '5dbxsid2'
+    lib_x = dict(url='http://' + 'x' * 56 + '.onion/out/abc', title='Epstein Library', snippet='http://epsteincofr3........5dbxsid2.onion/ mirror of the files', kind='onion', label='', engine='excavator', marked=False)
+    lib_v = dict(url=f'http://{lib_h}.onion/', title='Epstein Library', snippet='', kind='onion', label='', engine='vormweb', marked=False)
+    check('rank: off-topic verified entries do not beat a matching page', S.rank(eq, sdrop + [lib_v])[0] is lib_v)
+    check('rank: verified entries still lead for SecureDrop questions', S.rank('SecureDrop onion sites of newspapers', [lib_v] + sdrop)[0]['label'] == 'verified')
+    dd = S.dedupe([lib_x, lib_v])
+    check('dedupe: a shortened Excavator address takes the full one from another engine', len(dd) == 1 and dd[0]['url'] == lib_v['url'] and dd[0]['consensus'] == 2, dd)
+    check('dedupe: without a match the Excavator link stays', S.dedupe([lib_x])[0]['url'] == lib_x['url'])
+    class CountRR:
+        def __init__(self): self.sizes = []
+        def score(self, q, docs): self.sizes.append(len(docs)); return [1.0] * len(docs)
+    class RRExtras(FakeExtras):
+        status = {'reranker': 'bge-m3'}
+    ex_rr = RRExtras(); ex_rr.rr = CountRR()
+    so = S.Scout({'question': eq, 'network': 'tor', 'profile': 'short'}, td / 'ord', engines={}, extras=ex_rr)
+    many = [dict(lib_v, url=f'https://w{i}.example/', kind='web') for i in range(30)] + [dict(lib_v, url=f'http://o{i}.onion/') for i in range(30)]
+    check('order: 24 web and 24 onion results are scored, none lost', len(so.order(eq, many)) == 60 and ex_rr.rr.sizes == [24, 24], ex_rr.rr.sizes)
+    # 8d. Matching results that were not read reach the host; read, blocked and off-topic ones do not
+    un = A.HybridScout({'question': eq, 'network': 'tor', 'profile': 'short'}, td / 'unr', engines={}, extras=FakeExtras())
+    un.results = {'R1': lib_v, 'R2': lib_x, 'R3': dict(lib_v, url='http://read.onion/'), 'R4': dict(lib_v, url='http://bad.onion/'), 'R5': sdrop[0]}
+    un.outcome = {lib_v['url']: 'could not be loaded', 'http://read.onion/': 'read', 'http://bad.onion/': 'blocked'}
+    un.write('# x\n', 'complete')
+    ur = json.loads((td / 'unr' / 'run.json').read_text())['unread']
+    check('unread: lists matching unread results with the reason', [(u['url'], u['why']) for u in ur] == [(lib_v['url'], 'could not be loaded'), ('http://epsteincofr3........5dbxsid2.onion/', 'not opened')], ur)
+    ug = G.clean_unread(ur + [{'title': 'pthc archive', 'url': 'http://z.onion/', 'kind': 'onion', 'why': 'not opened'}, {'title': 'x', 'url': 'javascript:1', 'kind': 'web', 'why': 'not opened'},
+                              {'title': 'a\x1b[31m', 'url': 'http://y.onion/', 'kind': 'onion', 'why': 'not opened'}, 'junk'])
+    check('gate: unread results pass the stop-list, URL and control-character checks', ug == ur, ug)
 
     # 10. Eval quality metrics & review sheet
     qm = SC.quality_metrics(
@@ -259,11 +271,67 @@ with tempfile.TemporaryDirectory() as td:
               'pthc archive',
           ]))
 
+    news = 'He was charged with possession of child pornography, police said.'
+    check('stoplist: legal term allowed on reporting sites only',
+          all(S.blocked(news, u) is None for u in ['https://en.wikipedia.org/wiki/X', 'https://www.justice.gov/a', 'https://www.bbc.com/n']) and
+          all(S.blocked(news, u) == 'child-abuse' for u in ['', 'http://en.wikipedia.org/x', 'https://evilwikipedia.org/', 'https://x.medium.com/', 'https://wikipedia.org.evil.net/',
+                                                            'http://' + 'a' * 56 + '.onion/', 'https://' + 'a' * 56 + '.onion/']))
+    bbc = 'https://www.bbcnewsd73hkzno2ini43t4gblxvycyac5aw4gnv7t2rccijh7745uqd.onion/news'
+    check('stoplist: official news onion mirrors count as reporting sites, for the legal term only',
+          S.blocked(news, bbc) is None and S.blocked('pthc archive', bbc) == 'child-abuse' and S.blocked(news, bbc.replace('bbcnews', 'bbcnewz')) == 'child-abuse')
+    check('stoplist: "cp-porn" in a link list blocks the page, on reporting sites too; "cp" alone does not',
+          S.blocked('/xhamster /cp-porn /x') == S.blocked('cp porn', bbc) == 'child-abuse' and S.blocked('cp a.txt b.txt; CP violation; cpporno') is None)
+    # 12a. The gate hands on the text of accepted pages, never of refused ones, and outside clean/
+    gp = td / 'gp' / 'out'; gp.mkdir(parents=True)
+    rows = [('https://ok.example/a', 'Good page \u202eabout SecureDrop.'.replace('\u202e', '\u200e')), ('https://bad.example/b', 'pthc archive'),
+            ('https://key.example/c', '-----BEGIN OPENSSH PRIVATE KEY-----'), ('javascript:alert(1)', 'text')]
+    (gp / 'snapshots.jsonl').write_text(''.join(json.dumps({'page_sha256': hashlib.sha256(t.encode()).hexdigest(), 'url': u, 'text': t}) + '\n' for u, t in rows))
+    gres = G.gate(gp, td / 'gp' / 'clean')
+    got_p = [json.loads(x) for x in (td / 'gp' / 'page_texts.jsonl').read_text().splitlines()]
+    check('gate: page_texts.jsonl holds accepted pages only, beside clean/', got_p == [{'url': 'https://ok.example/a', 'text': 'Good page about SecureDrop.'}] and gres['page_texts']['n'] == 1 and
+          'page_texts.jsonl' not in gres['clean_sha256'], got_p)
+    check('stoplist: other patterns stay blocked on reporting sites',
+          all(S.blocked(t, 'https://en.wikipedia.org/wiki/X') == 'child-abuse' for t in ['pthc archive', 'csam links', news + ' preteen porn']))
+
+    # 12b. Real HTTP client: redirects are followed, error pages are errors (a test proxy answers for site.example)
+    import gzip, http.server, threading, urllib.error
+    from unittest import mock
+    class Px(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *x): pass
+        def do_GET(self):
+            path = self.path.split('site.example', 1)[-1]
+            self.send_response({'/blog': 301, '/lan': 302, '/gone': 404}.get(path, 200))
+            if path in ('/blog', '/lan'): self.send_header('Location', '/blog/' if path == '/blog' else 'http://127.0.0.1/x')
+            self.send_header('Content-Type', 'text/html'); self.end_headers()
+            body = f'<html><body>page {path}</body></html>'.encode(); self.wfile.write(gzip.compress(body) if path == '/gz' else body)
+    psrv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Px); threading.Thread(target=psrv.serve_forever, daemon=True).start()
+    ht = S.Scout({'question': 'q', 'network': 'warp', 'profile': 'short'}, td / 'http', engines={}, extras=FakeExtras())
+    def status_of(path):
+        try: r = ht._http_get('http://site.example' + path, 5); return r[3], r[0]
+        except urllib.error.HTTPError as e: return e.code, ''
+    with mock.patch.dict(os.environ, {'http_proxy': f'http://127.0.0.1:{psrv.server_address[1]}', 'no_proxy': ''}):
+        got = {x: status_of(x) for x in ('/blog', '/gone', '/lan', '/ok', '/gz')}
+    psrv.shutdown()
+    check('http: redirects are followed to the final page', got['/blog'] == ('http://site.example/blog/', '<html><body>page /blog/</body></html>'), got)
+    check('http: 404 is an error, not page text; redirect to loopback refused', got['/gone'][0] == 404 and got['/lan'][0] == 302 and 'page /ok' in got['/ok'][1], got)
+    check('http: a gzip body sent without being asked for (Wayback) is unpacked', 'page /gz' in got['/gz'][1], got['/gz'])
+    # 12b2. Stray control characters (PDF line ends, bidi marks) are cleaned in the scout, so the gate keeps the page
+    ctl = S.Scout({'question': 'q', 'network': 'warp', 'profile': 'short'}, td / 'ctl', engines={}, extras=FakeExtras(),
+                  fetcher=lambda u, t: ('PUBLIC LAW 119-38 \r\nThe records\x00 shall be \u202ereleased\u2028 in full.\x0c ' * 8, 'text/plain', 900))
+    lc = ctl.load({'url': 'https://www.congress.example/law.pdf', 'title': 'Law\x07', 'kind': 'web', 'snippet': '', 'label': '', 'engine': 'x'})
+    check('scout: page text and title pass the gate\'s control-character check', bool(lc) and not G.CTRL.search(lc[1] + lc[0]['title']) and 'PUBLIC LAW 119-38 \nThe records' in lc[1], lc and lc[1][:120])
+    # 12c. Forums (Discourse) keep the readable text in <noscript>
+    para = 'The November release brings a new kernel and installer changes. ' * 6
+    ns = S.Scout({'question': 'q', 'network': 'warp', 'profile': 'short'}, td / 'ns', engines={}, extras=FakeExtras(),
+                 fetcher=lambda u, t: (f'<html><head><title>T</title></head><body><script>x</script><noscript><div><p>{para}</p></div></noscript></body></html>', 'text/html', 900))
+    lg = ns.load({'url': 'https://forum.example.org/t/1', 'title': 'T', 'kind': 'web', 'snippet': '', 'label': '', 'engine': 'x'})
+    check('scout: text inside <noscript> is used when the page has no other text', bool(lg) and 'November release' in lg[1], [e for e in ns.events if e['kind'] == 'fetch_failed'])
+
     # 13. Phase 0: all_json multi-action detection + deterministic loop breaker
     multi = S.all_json('{"thought":"open","action":"open","args":{"id":"R1"}}\n{"thought":"save","action":"note","args":{"page":"P1"}}')
     check('phase0: all_json finds multiple JSON action objects', len(multi) == 2 and multi[0]['action'] == 'open' and multi[1]['action'] == 'note', multi)
     ag_p0 = A.AgentScout({'question': 'q', 'network': 'tor', 'profile': 'short'}, td / 'p0', engines={}, extras=FakeExtras())
-    msgs_p0 = [{'role': 'system', 'content': ag_p0._system_prompt()}]
+    msgs_p0 = [{'role': 'system', 'content': A.SYSTEM}]
     ag_p0.chat = lambda m, mt: ('{"thought":"a","action":"open","args":{"id":"R1"}}\n{"thought":"b","action":"note","args":{"page":"P1"}}', 10, 10)
     act_p0 = ag_p0.turn(msgs_p0)
     check('phase0: multi-JSON turn warns model instead of silently dropping',
@@ -276,32 +344,17 @@ with tempfile.TemporaryDirectory() as td:
           (not h1 and not s1) and ('LOOP WARNING' in h2 and not s2) and s3,
           ((h1, s1), (h2, s2), (h3, s3)))
 
-    # 14. Phase 1: native tool calling + compact state block + KV-safe compaction valve
-    ag_nat = A.AgentScout({'question': 'q', 'network': 'tor', 'profile': 'short', 'native_tools': True,
-                           'append_only': True, 'compact_after_chars': 200}, td / 'nat', engines={}, extras=FakeExtras())
+    # 14. Phase 1: compact state block + KV-safe compaction valve
+    ag_nat = A.AgentScout({'question': 'q', 'network': 'tor', 'profile': 'short', 'append_only': True, 'compact_after_chars': 200}, td / 'nat', engines={}, extras=FakeExtras())
     ag_nat.subquestions = [{'q': 'Who runs SecureDrop?', 'status': 'answered'}, {'q': 'What onion URL?', 'status': 'open'}]
     ag_nat.recent_errors = ['Could not open R2: timeout']
     ag_nat.total_turns = 4; ag_nat.valid_turns = 4
     sb = ag_nat.state_block()
     check('phase1: state_block renders sub-questions, dead ends, and format ratio',
           '[x] Who runs SecureDrop?' in sb and '[ ] What onion URL?' in sb and 'Dead ends:' in sb and 'Format OK: 4/4' in sb, sb)
-    sys_before = ag_nat._system_prompt()
-    ag_nat.steps = 5
-    check('phase1: system prompt stays byte-identical (KV-cache safe)', sys_before == ag_nat._system_prompt() and len(ag_nat.tool_defs) == 9)
-    msgs_nat = [{'role': 'system', 'content': sys_before}]
-    def fake_native_chat(m, mt, tools):
-        return ({'role': 'assistant', 'content': None,
-                 'tool_calls': [{'id': 'tc_1', 'type': 'function', 'function': {'name': 'status', 'arguments': '{"thought":"check"}'}}]}, 12, 8)
-    ag_nat.tool_chat = fake_native_chat
-    act_nat = ag_nat.turn(msgs_nat)
-    obs_nat = ag_nat.do(act_nat)
-    ag_nat.observe(msgs_nat, obs_nat)
-    check('phase1: native tool call round-trips as role=tool message',
-          act_nat['action'] == 'status' and msgs_nat[-1]['role'] == 'tool' and msgs_nat[-1]['tool_call_id'] == 'tc_1',
-          (act_nat, msgs_nat[-1]))
+    msgs_nat = [{'role': 'system', 'content': A.SYSTEM}, {'role': 'user', 'content': 'q'}]
     # Compaction safety valve triggers only when prompt exceeds compact_after_chars
     for k in range(6):
-        ag_nat._last_call_id = None
         ag_nat.observe(msgs_nat, f'P{k} long page\n' + ('x' * 80))
     check('phase1: compaction valve masks old observations past threshold',
           ag_nat.compactions >= 1 and '(shortened)' in msgs_nat[2]['content'],
@@ -310,6 +363,11 @@ with tempfile.TemporaryDirectory() as td:
     # 15. verify_engine returns (bool, str) cleanly
     ok_ve, msg_ve = R.verify_engine(59999)
     check('phase0: verify_engine fails cleanly on unused port', (ok_ve is False) and isinstance(msg_ve, str) and bool(msg_ve), (ok_ve, msg_ve))
+    # ... and a missing gate file is a refusal, not a pass
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as empty, mock.patch.object(R, 'TOP', Path(empty)), mock.patch.object(R.Path, 'home', return_value=Path(empty)):
+        ok_ng, msg_ng = R.verify_engine(59999)
+    check('phase0: verify_engine refuses when the gate file is missing', ok_ng is False and 'not found' in msg_ng, (ok_ng, msg_ng))
 
 print('UPGRADES UNIT:', 'PASS' if ok_all else 'FAIL')
 sys.exit(0 if ok_all else 1)

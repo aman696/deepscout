@@ -41,7 +41,6 @@ deep = 4 rounds, 12 web + 8 onion queries, 60 pages, 45 min.
 |---|---|
 | `scout.py` | script scout, shared machinery (fetch, prefetch, ranking, notes, timing, stop-list `ABUSE`, `blocked()`) |
 | `agent_scout.py` | agent scout (subclass); tolerant JSON parsing, step budget, notes batched; `HybridScout` |
-| `engine/` | harness-neutral tool schemas + JSON-action adapter (`dossier_version=2`) for Aman's own harness |
 | `engines.py` + `engines/<name>/` | plug-ins: `engine.toml` (strict keys) + `parse.py` returning title/url/snippet/label[/seen] |
 | `extras.py` | unpacks hash-checked wheels in the VM; trafilatura cleaner; ONNX reranker |
 | `gate.py` | host-side checks and gate.md; imports `blocked()` from the **host** copy of scout.py |
@@ -119,5 +118,5 @@ VM; many lists online are full of clones.
 ## Next
 
 Pending work with sizes: `docs/PENDING.md` (consolidated 2026-12-20; most of `docs/search-todo.md` is done). Needs
-Aman: block-list, answer-key review, native tool calling (second relay tool set), WARP fetches inside Tor sessions.
+Aman: block-list, answer-key review, WARP fetches inside Tor sessions.
 Optional (heavy, ask first): live non-English run, Strata quant A/B, MiroThinker in `script`/`hybrid` mode.
