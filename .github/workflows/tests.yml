@@ -12,5 +12,6 @@ jobs:
           python-version: '3.14'
       - run: python3 -I -B tests/test_search.py
       - run: python3 -I -B tests/test_upgrades.py
+      - run: python3 -I -B tests/test_redteam.py
       - run: pip install ruff==0.17.8   # shellcheck is preinstalled on ubuntu-latest
       - run: ./lint.sh
