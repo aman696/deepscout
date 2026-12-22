@@ -14,7 +14,6 @@ Next agent: start with [HANDOFF.md](HANDOFF.md).
 |---|---|
 | `scout.py` | script scout: plan, search, read, note (with quotes), check support, find gaps, report |
 | `agent_scout.py` | agent scout: the model picks every step (search / open / more / note / finish), no execution power; `HybridScout` = script breadth, then agent depth |
-| `engine/` | harness-neutral tool schemas and JSON-action adapter (`engine/tools.json`, `engine/core.py`) for other harnesses |
 | `engines.py`, `engines/` | engine plug-ins: one folder per engine with `engine.toml` + `parse.py` |
 | `gate.py` | host-side check of a run: schema, caps, quotes re-checked against page snapshots, stop-list, block-list; treats run.json as untrusted; makes reports inert |
 | `extras.py`, `deps/deps.lock` | page cleaner (trafilatura) + reranker (MiniLM-L-6 ONNX), hash-checked, unpacked inside the scout VM; files live in `/mnt/shared/AI/vm/deepscout-deps` |

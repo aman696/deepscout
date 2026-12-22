@@ -1,5 +1,5 @@
 """Unit tests for the 2026-12-20 deepscout upgrades (LLM profiles, fail-closed Tor HTTP,
-lang detection, exit IP, onion liveness, stale pages, HybridScout, engine/ package, eval tools, prune, stop-list)."""
+lang detection, exit IP, stale pages, HybridScout, eval tools, prune, stop-list)."""
 import hashlib, json, os, sys, tempfile, time
 from pathlib import Path
 
@@ -7,7 +7,6 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import agent_scout as A       # noqa: E402
-import engine as ENG          # noqa: E402
 import gate as G              # noqa: E402
 import research as R          # noqa: E402
 import scout as S             # noqa: E402
@@ -68,17 +67,6 @@ with tempfile.TemporaryDirectory() as td:
     sc_ip = S.Scout({'question': 'test', 'network': 'tor', 'log_exit_ip': True}, td / 's4',
                     fetcher=ip_fetch, engines={}, extras=FakeExtras())
     check('exit_ip: records IPv4 from check.torproject.org', sc_ip.record_exit_ip() == '185.220.101.42')
-
-    # 5. Onion liveness pre-check pushes dead hosts behind live ones
-    def live_fetch(url, timeout):
-        if 'dead' in url: raise OSError('timeout')
-        return 'ok', 'text/plain', 2
-    sc_lv = S.Scout({'question': 'test', 'network': 'tor'}, td / 's5', fetcher=live_fetch, engines={}, extras=FakeExtras())
-    ordered = sc_lv.probe_onion_liveness([
-        {'url': 'http://dead.onion/', 'kind': 'onion'},
-        {'url': 'http://alive.onion/', 'kind': 'onion'},
-    ])
-    check('liveness: live onion ranked ahead of dead onion', ordered[0]['url'] == 'http://alive.onion/', ordered)
 
     # 6. Long-page second slice summarization
     body = ('Paragraph about alpha privacy guidance for journalists. ' * 260) + (' UNIQUE TAIL FACT: SecureDrop uses two air-gapped servers. ' * 80)
@@ -195,32 +183,6 @@ with tempfile.TemporaryDirectory() as td:
           hst == 'complete' and len(hs.notes) == 1 and any(e['kind'] == 'hybrid_breadth_done' for e in hs.events),
           (hst, hs.notes, hs.events))
 
-    # 9. engine/ package schemas match cachyos-replica relay TOOL_PROFILES['scout']
-    defs = ENG.tool_definitions_openai()
-    names = [d['function']['name'] for d in defs]
-    expected_scout = ['search', 'open', 'read', 'find', 'note', 'verify', 'track', 'status', 'finish']
-    check('engine: OpenAI tool names match relay scout profile', names == expected_scout, names)
-    check('engine: all tool schemas order thought/evidence first',
-          all(list(d['function']['parameters']['properties'])[0] in ('thought', 'evidence') for d in defs), names)
-    eng = ENG.ResearchEngine({'question': 'SecureDrop?', 'network': 'tor', 'profile': 'short'}, td / 'eng',
-                             chat=lambda m, mt: ('{"supported":[0],"unsupported":[]}', 5, 5),
-                             fetcher=h_fetch, engines={'searxng': eng_web}, extras=FakeExtras())
-    sr = eng.execute('search', {'thought': 'find official', 'kind': 'web', 'q': 'securedrop'})
-    op = eng.execute('open', {'thought': 'read top result', 'id': sr['results'][0]['id']})
-    nt = eng.execute('note', {'thought': 'save verbatim', 'page': op['page_id'], 'notes': [
-        {'quote': 'SecureDrop is an open-source whistleblower submission system built for newsrooms worldwide.',
-         'claim': 'SecureDrop is an open-source whistleblower submission system.'}
-    ]})
-    ck = eng.execute('verify', {'evidence': 'check saved note', 'mode': 'claim', 'text': 'SecureDrop is an open-source whistleblower system'})
-    rc = eng.execute('verify', {'evidence': 'audit report', 'mode': 'report', 'text': 'SecureDrop is open-source [n1].'})
-    st = eng.execute('status', {'thought': 'check progress'})
-    eng.close()
-    check('engine: search->open->note->verify(claim+report)->status round-trip',
-          sr['ok'] and op['ok'] and nt['total_notes'] == 1 and ck['independent_sources'] == 1 and not rc['issues'] and st['notes'] == 1,
-          (sr, nt, ck, rc, st))
-    act = ENG.parse_json_action('{"thought":"go","action":"status"}')
-    check('engine: JSON-action adapter parses action cleanly', act == ('status', {'thought': 'go'}), act)
-
     # 10. Eval quality metrics & review sheet
     qm = SC.quality_metrics(
         [{'id': 1, 'kind': 'onion', 'page_sha256': sha, 'claim': 'x'}, {'id': 2, 'kind': 'web', 'page_sha256': 'b'*64, 'claim': 'y'}],
@@ -317,7 +279,7 @@ with tempfile.TemporaryDirectory() as td:
     multi = S.all_json('{"thought":"open","action":"open","args":{"id":"R1"}}\n{"thought":"save","action":"note","args":{"page":"P1"}}')
     check('phase0: all_json finds multiple JSON action objects', len(multi) == 2 and multi[0]['action'] == 'open' and multi[1]['action'] == 'note', multi)
     ag_p0 = A.AgentScout({'question': 'q', 'network': 'tor', 'profile': 'short'}, td / 'p0', engines={}, extras=FakeExtras())
-    msgs_p0 = [{'role': 'system', 'content': ag_p0._system_prompt()}]
+    msgs_p0 = [{'role': 'system', 'content': A.SYSTEM}]
     ag_p0.chat = lambda m, mt: ('{"thought":"a","action":"open","args":{"id":"R1"}}\n{"thought":"b","action":"note","args":{"page":"P1"}}', 10, 10)
     act_p0 = ag_p0.turn(msgs_p0)
     check('phase0: multi-JSON turn warns model instead of silently dropping',
@@ -330,32 +292,17 @@ with tempfile.TemporaryDirectory() as td:
           (not h1 and not s1) and ('LOOP WARNING' in h2 and not s2) and s3,
           ((h1, s1), (h2, s2), (h3, s3)))
 
-    # 14. Phase 1: native tool calling + compact state block + KV-safe compaction valve
-    ag_nat = A.AgentScout({'question': 'q', 'network': 'tor', 'profile': 'short', 'native_tools': True,
-                           'append_only': True, 'compact_after_chars': 200}, td / 'nat', engines={}, extras=FakeExtras())
+    # 14. Phase 1: compact state block + KV-safe compaction valve
+    ag_nat = A.AgentScout({'question': 'q', 'network': 'tor', 'profile': 'short', 'append_only': True, 'compact_after_chars': 200}, td / 'nat', engines={}, extras=FakeExtras())
     ag_nat.subquestions = [{'q': 'Who runs SecureDrop?', 'status': 'answered'}, {'q': 'What onion URL?', 'status': 'open'}]
     ag_nat.recent_errors = ['Could not open R2: timeout']
     ag_nat.total_turns = 4; ag_nat.valid_turns = 4
     sb = ag_nat.state_block()
     check('phase1: state_block renders sub-questions, dead ends, and format ratio',
           '[x] Who runs SecureDrop?' in sb and '[ ] What onion URL?' in sb and 'Dead ends:' in sb and 'Format OK: 4/4' in sb, sb)
-    sys_before = ag_nat._system_prompt()
-    ag_nat.steps = 5
-    check('phase1: system prompt stays byte-identical (KV-cache safe)', sys_before == ag_nat._system_prompt() and len(ag_nat.tool_defs) == 9)
-    msgs_nat = [{'role': 'system', 'content': sys_before}]
-    def fake_native_chat(m, mt, tools):
-        return ({'role': 'assistant', 'content': None,
-                 'tool_calls': [{'id': 'tc_1', 'type': 'function', 'function': {'name': 'status', 'arguments': '{"thought":"check"}'}}]}, 12, 8)
-    ag_nat.tool_chat = fake_native_chat
-    act_nat = ag_nat.turn(msgs_nat)
-    obs_nat = ag_nat.do(act_nat)
-    ag_nat.observe(msgs_nat, obs_nat)
-    check('phase1: native tool call round-trips as role=tool message',
-          act_nat['action'] == 'status' and msgs_nat[-1]['role'] == 'tool' and msgs_nat[-1]['tool_call_id'] == 'tc_1',
-          (act_nat, msgs_nat[-1]))
+    msgs_nat = [{'role': 'system', 'content': A.SYSTEM}, {'role': 'user', 'content': 'q'}]
     # Compaction safety valve triggers only when prompt exceeds compact_after_chars
     for k in range(6):
-        ag_nat._last_call_id = None
         ag_nat.observe(msgs_nat, f'P{k} long page\n' + ('x' * 80))
     check('phase1: compaction valve masks old observations past threshold',
           ag_nat.compactions >= 1 and '(shortened)' in msgs_nat[2]['content'],

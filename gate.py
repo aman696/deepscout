@@ -11,8 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 FILES = {'dossier.jsonl': 5 * 2**20, 'searches.jsonl': 10 * 2**20, 'pages.jsonl': 5 * 2**20, 'report.md': 512 * 2**10,
-         'run.json': 2**20, 'transcript.jsonl': 40 * 2**20, 'snapshots.jsonl': 20 * 2**20,
-         'js_needed.jsonl': 256 * 2**10, 'js_snapshots.jsonl': 10 * 2**20}
+         'run.json': 2**20, 'transcript.jsonl': 40 * 2**20, 'snapshots.jsonl': 20 * 2**20}
 CTRL = re.compile(r'[\x00-\x08\x0b-\x0d\x0e-\x1f\x7f-\x9f\u061c\u2028-\u202e\u2066-\u2069]')
 # Strip LRM/RLM (U+200E/U+200F) at render time only: they occur normally in Arabic/Hebrew/Persian web text.
 RENDER_CTRL = re.compile(r'[\x00-\x08\x0b-\x0d\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]')
@@ -291,16 +290,6 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
         if not n.get('published') and n['url'] in pages_meta and pages_meta[n['url']].get('published'):
             yr = page_year(pages_meta[n['url']]['published'])
             if yr and ref_year - yr > STALE_YEARS: stale_pages.setdefault(n['url'], str(pages_meta[n['url']]['published'])[:10])
-    js_rendered = 0
-    if isinstance(res['files'].get('js_snapshots.jsonl'), int):
-        for line in (raw / 'js_snapshots.jsonl').read_text('utf-8', 'replace').splitlines():
-            if not line.strip(): continue
-            try:
-                jsn = json.loads(line)
-                if isinstance(jsn, dict) and jsn.get('ok') and isinstance(jsn.get('text'), str):
-                    js_rendered += 1
-            except ValueError:
-                pass
     mc_res = None
     if minicheck or minicheck_scorer is not None:
         import verifier as V
@@ -314,7 +303,7 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
                kinds=dict(Counter(n['kind'] for n in notes)), labels=dict(Counter(n['label'] or 'none' for n in notes)),
                sites=dict(sites.most_common()), source_tags=tags, confirmed_by={f'n{k}': v for k, v in confirmed.items()},
                multi_source_notes=sum(1 for v in confirmed.values() if v), contradictions=contradictions, report_check=checks,
-               snapshot_verified=bool(has_snapshots), stale_pages=stale_pages, js_rendered=js_rendered, minicheck=mc_res,
+               snapshot_verified=bool(has_snapshots), stale_pages=stale_pages, minicheck=mc_res,
                dossier_version=run.get('dossier_version', 1),
                run={k: run.get(k) for k in ('dossier_version', 'exit_ip', 'status', 'profile', 'network', 'rounds', 'used_queries',
                'pages', 'notes', 'rejected_quotes', 'unsupported_notes', 'mbytes', 'model_calls', 'tokens', 'seconds', 'engines', 'engine_errors', 'blocked_hosts', 'timing', 'extras', 'pages_cleaned')})
@@ -372,7 +361,6 @@ def render(res, notes, report):
         tm = r['timing']
         L.append(f'- Time: Qwen {safe(tm.get("model_s"))} s, waiting for the network {safe(tm.get("net_wait_s"))} s, other {safe(tm.get("other_s"))} s; extras {safe(r.get("extras"))}; pages cleaned {safe(r.get("pages_cleaned"))}')
     if res.get('stale_pages'): L.append(f'- Stale pages (>{STALE_YEARS}y old): {len(res["stale_pages"])}')
-    if res.get('js_rendered'): L.append(f'- JS fallback pages rendered (Lightpanda sibling VM): {res["js_rendered"]}')
     mc = res.get('minicheck')
     if isinstance(mc, dict):
         if mc.get('status') == 'ok':
@@ -410,4 +398,4 @@ def render(res, notes, report):
 if __name__ == '__main__':
     use_mc = '--minicheck' in sys.argv[2:]
     r = gate(sys.argv[1], minicheck=use_mc)
-    print(json.dumps({k: r[k] for k in ('ok', 'notes', 'refused_notes', 'kinds', 'sites', 'js_rendered')}, indent=1))
+    print(json.dumps({k: r[k] for k in ('ok', 'notes', 'refused_notes', 'kinds', 'sites')}, indent=1))

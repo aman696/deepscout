@@ -1,5 +1,7 @@
 # Pending Work Inventory (`deepscout` + `cachyos-replica` + Local Qwen4)
 
+> **Removed 2026-12-22** because no saved search used them: `engine/` and native tool calling, `--onion-liveness`, `--js-fallback`, `library.py` / `--use-library`. Entries below are history.
+
 **Written:** 2026-12-20  
 **Sources consolidated & verified against HEAD:**
 - `deepscout` (`b18714c`): [upgrade-roadmap.md](file:///home/aman/deepscout/docs/upgrade-roadmap.md), [search-todo.md](file:///home/aman/deepscout/docs/search-todo.md), [search-v2-plan.md](file:///home/aman/deepscout/docs/search-v2-plan.md)

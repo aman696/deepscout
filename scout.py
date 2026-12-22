@@ -315,15 +315,6 @@ class Scout:
         self.extras = extras if extras is not None else X.Extras(HERE / 'deps')
         self.cleaned = 0; self.dead_engines = set(); self.seen_simhashes = {}; self.mirrors_skipped = 0
         self.wayback_used = 0; self.archived_pages = 0; self.exit_ip = ''; self._onion_locs = {}
-        self.js_needed = []
-        self.prior_notes = []
-        pp = HERE / 'prior_notes.json'
-        if pp.is_file():
-            try:
-                pn = json.loads(pp.read_text('utf-8', 'replace'))
-                if isinstance(pn, list): self.prior_notes = pn[:15]
-            except ValueError:
-                pass
         self.t0 = clock(); self.bytes = 0; self.tokens = {'prompt': 0, 'completion': 0}; self.calls = 0
         self.used = {'web': 0, 'onion': 0}; self.pages = {}; self.notes = []; self.searches = []; self.round = 0
         self.blocked_hosts = set(); self.events = []; self.rejected_quotes = 0; self.unsupported = 0; self.blocked_counts = {}
@@ -542,24 +533,16 @@ class Scout:
         return temp, eff
 
     # ---------------------------------------------------------------- Qwen
-    def _relay_chat_full(self, messages, max_tokens, task=None, tools=None, tool_choice=None, parallel_tool_calls=None):
+    def _relay_chat(self, messages, max_tokens, task=None):
         temp, eff = self.llm_profile(task)
         payload = {'model': MODEL, 'messages': messages, 'max_tokens': max_tokens, 'temperature': temp,
                    'reasoning_effort': eff, 'chat_template_kwargs': {'enable_thinking': eff != 'off'}}
-        if tools is not None:
-            payload['tools'] = tools
-            if tool_choice is not None: payload['tool_choice'] = tool_choice
-            if parallel_tool_calls is not None: payload['parallel_tool_calls'] = bool(parallel_tool_calls)
         body = json.dumps(payload).encode()
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))      # the relay is local, never proxied
         req = urllib.request.Request(RELAY, data=body, headers={'Content-Type': 'application/json'})
         with opener.open(req, timeout=900) as r: j = json.loads(r.read())
         u = j.get('usage') or {}
-        return j['choices'][0]['message'], u.get('prompt_tokens', 0), u.get('completion_tokens', 0)
-
-    def _relay_chat(self, messages, max_tokens, task=None):
-        msg, pt, ct = self._relay_chat_full(messages, max_tokens, task=task)
-        return msg.get('content') or '', pt, ct
+        return j['choices'][0]['message'].get('content') or '', u.get('prompt_tokens', 0), u.get('completion_tokens', 0)
 
     def _call_chat(self, msgs, max_tokens, task=None):
         if self.chat == self._relay_chat:
@@ -764,11 +747,6 @@ class Scout:
             self.blocked_counts[cat] = self.blocked_counts.get(cat, 0) + 1
             self.blocked_hosts.add(urlsplit(url).hostname); self.event('page_blocked', host=urlsplit(url).hostname, category=cat); return None
         if len(' '.join(text.split())) < MIN_TEXT:
-            low = (raw or '')[:50000].lower()
-            if '<script' in low and re.search(r'id=["\'](?:root|app|__next)["\']|<noscript\b|window\.__initial_state__', low):
-                if len(self.js_needed) < 10 and not any(x['url'] == url for x in self.js_needed):
-                    self.js_needed.append({'url': url[:2000], 'title': title[:200], 'kind': 'onion' if onion else 'web'})
-                    self.event('js_needed', url=url[:200])
             self.event('fetch_failed', url=url, why='almost no text (JavaScript-only or error page)'); return None
         meta_date = extract_page_date(raw, doc); meta_author = ''; meta_lang = ''
         if doc and self.extras and self.extras.trafilatura:           # main text only: no menus, footers or cookie banners
@@ -829,23 +807,6 @@ class Scout:
         except Exception as x:
             self.event('exit_ip_failed', why=f'{x.__class__.__name__}: {str(x)[:100]}')
         return self.exit_ip
-
-    def probe_onion_liveness(self, cands, limit=6, timeout=8):
-        """Parallel short probe of onion search candidates; dead hosts are pushed behind live ones."""
-        onions = [c for c in cands if c.get('kind') == 'onion'][:limit]
-        if not onions: return cands
-        def alive(c):
-            try:
-                self.fetch_raw(c['url'], timeout)
-                return True
-            except Exception:
-                return False
-        with ThreadPoolExecutor(max_workers=min(4, len(onions)), thread_name_prefix='probe') as pool:
-            flags = dict(zip([c['url'] for c in onions], pool.map(alive, onions)))
-        live = [c for c in cands if flags.get(c['url'], True)]
-        dead = [c for c in cands if not flags.get(c['url'], True)]
-        if dead: self.event('onion_liveness', live=len(onions) - len(dead), dead=len(dead))
-        return live + dead
 
     def _summarize_slice(self, task, question, title, url, view, lang=''):
         lang_hint = (' If the quote is NOT in English, keep "quote" verbatim in the original language and add "translation" in English.'
@@ -942,7 +903,6 @@ class Scout:
                 for od in getattr(self, 'discovered_onions', []):
                     if od['url'] not in self.pages: cands.append(od)
                 cands = self.order(q, dedupe(cands))
-                if self.job.get('onion_liveness_check'): cands = self.probe_onion_liveness(cands)
                 kinds = [k for k in ('web', 'onion') if any(c['kind'] == k for c in cands)]
                 round_budget = min(self.budget['pages'] - len(self.pages), self.budget['pages'] // max(1, self.budget['rounds']))
                 share = max(1, round_budget // max(1, len(kinds)))
@@ -1039,8 +999,6 @@ class Scout:
                     nb = len(rec.encode('utf-8'))
                 snaps.append(rec); used_b += nb
             (self.out / 'snapshots.jsonl').write_text(''.join(snaps), 'utf-8')
-        if self.js_needed:
-            jl('js_needed.jsonl', self.js_needed)
         (self.out / 'report.md').write_text(rep)
         run = dict(dossier_version=DOSSIER_VERSION, question=self.job['question'], profile=self.job.get('profile', 'short'),
                    network=self.network, exit_ip=self.exit_ip, status=status,
