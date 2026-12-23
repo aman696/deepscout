@@ -291,6 +291,12 @@ with tempfile.TemporaryDirectory() as td:
     got_p = [json.loads(x) for x in (td / 'gp' / 'page_texts.jsonl').read_text().splitlines()]
     check('gate: page_texts.jsonl holds accepted pages only, beside clean/', got_p == [{'url': 'https://ok.example/a', 'text': 'Good page about SecureDrop.'}] and gres['page_texts']['n'] == 1 and
           'page_texts.jsonl' not in gres['clean_sha256'], got_p)
+    def titled(t):
+        (gp / 'pages.jsonl').write_text(json.dumps({'url': rows[0][0], 'title': t}) + '\n')
+        G.gate(gp, td / 'gp' / 'clean')
+        return json.loads((td / 'gp' / 'page_texts.jsonl').read_text().splitlines()[0]).get('title')
+    check('gate: a page title passes the same checks as the text',
+          titled(' Directory ') == 'Directory' and [titled(t) for t in ('x' * 301, 'pthc archive', 'a\x1b[2J', 7, ' ')] == [None] * 5)
     check('stoplist: other patterns stay blocked on reporting sites',
           all(S.blocked(t, 'https://en.wikipedia.org/wiki/X') == 'child-abuse' for t in ['pthc archive', 'csam links', news + ' preteen porn']))
 

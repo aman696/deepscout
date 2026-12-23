@@ -142,7 +142,7 @@ def _read_run(raw, res):
 
 
 def _read_pages(raw, res):
-    """pages.jsonl as {url: metadata}; used only for page dates."""
+    """pages.jsonl as {url: metadata}; used for page dates and, checked again, for titles."""
     pages_meta = {}
     if isinstance(res['files'].get('pages.jsonl'), int):
         for line in (raw / 'pages.jsonl').read_text('utf-8', 'replace').splitlines():
@@ -153,6 +153,14 @@ def _read_pages(raw, res):
             except ValueError:
                 pass
     return pages_meta
+
+
+def _add_titles(page_texts, pages_meta):
+    """The page's own title, only for the list the user sees; it passes the same checks as the text."""
+    for p in page_texts:
+        t = pages_meta.get(p['url'], {}).get('title')
+        if not isinstance(t, str) or not t.strip() or len(t) > CAPS['title']: continue
+        if not text_problem(t) and not blocked(ZW_STRIP.sub('', t), p['url']): p['title'] = RENDER_CTRL.sub('', t).strip()
 
 
 def _write_clean(out, res, notes, report, page_texts):
@@ -186,7 +194,9 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
     if require_snapshots and not has_snapshots:
         res['refused'].append(dict(file='snapshots.jsonl', why='missing required file'))
         res['ok'] = False
-    stale_pages = find_stale(notes, _read_pages(raw, res))
+    pages_meta = _read_pages(raw, res)
+    stale_pages = find_stale(notes, pages_meta)
+    _add_titles(page_texts, pages_meta)
     mc_res = None
     if minicheck or minicheck_scorer is not None:
         import verifier as V
