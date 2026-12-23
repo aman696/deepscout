@@ -134,11 +134,11 @@ def run(a):
     check_name(a.name)
     if getattr(a, 'model', None) and not MODEL_RE.fullmatch(a.model): raise ResearchError('--model must match [A-Za-z0-9._-]{1,80}')
     if a.net not in ('tor', 'internet'): raise ResearchError('--net must be tor or internet')
-    if not qwen_up(): raise ResearchError('Qwen is not running on 127.0.0.1:8095: start it with `qwen --no-web` first')
+    if not qwen_up(): raise ResearchError('Qwen is not running on 127.0.0.1:8095: start it with `kestrel engine` first')
     ok_eng, why_eng = verify_engine(8095)
     if not ok_eng:
         raise ResearchError(f'model on 127.0.0.1:8095 failed relay engine gate ({why_eng}); '
-                            f'restart offline with `qwen --stop && qwen --abliterated --no-web` (or `qwen --no-web`)')
+                            f'restart it with `kestrel stop` and `kestrel engine`')
     job = JOBS / a.name
     if job.exists(): raise ResearchError(f'{job} exists: pick another NAME')
     if state('searxng') != 'running': searxng('start')
