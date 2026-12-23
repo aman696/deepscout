@@ -146,13 +146,13 @@ with tempfile.TemporaryDirectory() as td:
 
     import types
     trav_ok = True
-    for fn in (R.approve, R.build, R.show):
+    for fn in (R.approve, R.show):
         try:
             fn(types.SimpleNamespace(name='../evil'))
             trav_ok = False
         except R.ResearchError:
             pass
-    check('security: research.py approve/build/show reject ../evil', trav_ok)
+    check('security: research.py approve/show reject ../evil', trav_ok)
     model_rej = False
     try:
         R.run(types.SimpleNamespace(name='okname', model='m;id', net='tor', question='q', profile='short', driver='script', engines=None, keep=False))

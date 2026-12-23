@@ -26,7 +26,6 @@ cachy-research run NAME "question"            (research.py, on the host)
   4. gate.py on the host: required files, schema, caps, text checks, quote re-check against snapshots, stop/block-list,
      inert Markdown, report check, source tags, cross-site confirmation → gate.md for Aman (`cachy-research show NAME`)
 cachy-research approve NAME   → Aman, after reading gate.md
-cachy-research build NAME     → builder VM with network "none" and only the approved notes
 ```
 
 Script driver: the program decides each step, Qwen answers small JSON questions. Agent driver: Qwen picks every

@@ -1,12 +1,11 @@
-"""cachy-research: scout -> gate -> (Aman approves) -> no-network builder.
+"""cachy-research: scout -> gate -> (the user approves).
 
   cachy-research searxng start|stop|status        the SearXNG VM (install once: searxng/install.sh)
   cachy-research run NAME "question" [--net tor|internet] [--profile plain|short|deep] [--driver script|agent] [--extras on|off] [--engines a,b] [--keep]
   cachy-research approve NAME                      after reading jobs/NAME/gate.md
-  cachy-research build NAME                        creates builder-NAME (network = "none") with the approved dossier
 
 Every scout VM is created for one run and destroyed afterwards (unless --keep). Only the exported files leave it, and
-they pass gate.py before anything else sees them. Qwen must already be running (qwen --no-web); this tool never starts
+they pass gate.py before anything else sees them. Qwen must already be running (kestrel engine); this tool never starts
 or stops it.
 """
 import argparse, hashlib, importlib.util, json, os, re, shlex, shutil, signal, socket, subprocess as sp, sys, time
@@ -18,7 +17,6 @@ CACHY = [sys.executable, '-I', '-B', str(TOP / 'vm' / 'cachy.py')]
 HOME = Path(os.environ.get('CACHY_RESEARCH_HOME') or '/mnt/shared/AI/vm/cachy-research')
 JOBS = Path(os.environ.get('CACHY_RESEARCH_JOBS') or '/mnt/shared/AI/vm/cachy-research-jobs')
 BASE = os.environ.get('CACHY_RESEARCH_BASE', 'base-20261216-node')
-PI = 'pi-0.73.1'
 NAME_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,15}')
 MODEL_RE = re.compile(r'[A-Za-z0-9._-]{1,80}')
 
@@ -159,7 +157,7 @@ def run(a):
     (stage / 'job.json').write_text(json.dumps(spec, indent=1))
     sess = f'scout-{a.name}'
     manifest = job / 'scout.toml'
-    disks = f'["{PI}", "bge-m3-int8"]' if use_bge else f'["{PI}"]'
+    disks = '["bge-m3-int8"]' if use_bge else '[]'
     env_block = '\n[env]\nDEEPSCOUT_MODEL_DIR = "/opt/bge-m3-int8/bge-m3"\n' if use_bge else ''
     manifest.write_text(f'name = "{sess}"\nbase = "{BASE}"\ndisks = {disks}\nmodel = true\ntool_profile = "scout"\ncpus = 2\nmemory = "2048M"\n'
                         f'storage = "1G"\nnetwork = "{a.net}"\nservices = ["searxng"]\n{env_block}')
@@ -211,23 +209,7 @@ def approve(a):
     shutil.copytree(clean, appr)
     (appr / 'APPROVED.json').write_text(json.dumps(dict(files=now, approved=time.strftime('%Y-%m-%dT%H:%M:%S%z')), indent=1))
     for f in appr.iterdir(): os.chmod(f, 0o444)
-    print(f'approved {a.name}: {len(now)} file(s); next: cachy-research build {a.name}')
-
-
-def build(a):
-    check_name(a.name)
-    job = JOBS / a.name; appr = job / 'approved'
-    if not (appr / 'APPROVED.json').exists(): raise ResearchError(f'{a.name} is not approved (cachy-research approve {a.name})')
-    rec = json.loads((appr / 'APPROVED.json').read_text())['files']
-    for f, h in rec.items():
-        if hashlib.sha256((appr / f).read_bytes()).hexdigest() != h: raise ResearchError(f'approved/{f} changed after approval; refusing')
-    sess = f'builder-{a.name}'
-    m = job / 'builder.toml'
-    m.write_text(f'name = "{sess}"\nbase = "{BASE}"\ndisks = ["{PI}"]\nmodel = true\ncpus = 2\nmemory = "2048M"\nstorage = "4G"\n'
-                 f'network = "none"\n[import]\nfiles = {json.dumps([str(appr / f) for f in rec])}\nto = "/workspace/dossier"\n')
-    cachy('create', str(m))
-    print(f'{sess} created: no network; the approved dossier is at /workspace/dossier.\n'
-          f'  CACHY_HOME={HOME} bin/cachy start {sess} --attach   then run pi-agent inside')
+    print(f'approved {a.name}: {len(now)} file(s)')
 
 
 def show(a):
@@ -286,7 +268,6 @@ def main(argv=None):
     x = sub.add_parser('show'); x.add_argument('name')
     x = sub.add_parser('prune'); x.add_argument('--days', type=int, default=30); x.add_argument('--dry-run', action='store_true')
     x = sub.add_parser('approve'); x.add_argument('name'); x.add_argument('--force', action='store_true', help='allow approving even when gate.json ok=false')
-    x = sub.add_parser('build'); x.add_argument('name')
     a = p.parse_args(argv)
     try:
         if a.cmd == 'searxng': searxng(a.action)
@@ -296,7 +277,6 @@ def main(argv=None):
             rem = prune_jobs(a.days, dry_run=a.dry_run)
             print(f'{"would remove" if a.dry_run else "removed"} {len(rem)} file(s) older than {a.days} day(s)')
         elif a.cmd == 'approve': approve(a)
-        elif a.cmd == 'build': build(a)
     except ResearchError as e:
         print(f'cachy-research: {e}', file=sys.stderr); return 1
     except KeyboardInterrupt as e:

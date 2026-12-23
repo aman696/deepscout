@@ -21,7 +21,7 @@ Next agent: start with [HANDOFF.md](HANDOFF.md).
 | `extras.py`, `deps/deps.lock` | page cleaner (trafilatura) + reranker (MiniLM-L-6 ONNX), hash-checked, unpacked inside the scout VM; files live in `/mnt/shared/AI/vm/deepscout-deps` |
 | `sources.toml` | source-quality lists for the gate (official / outlet / ngo / project / blog) |
 | `blocklist.txt` | Aman's own block patterns (`[category] regex` per line); the child-abuse list in `stoplist.py` is fixed |
-| `research.py` | cachy integration (`cachy-research run / show / approve / build / prune`): scout VM, gate, approval, no-network builder VM |
+| `research.py` | cachy integration (`cachy-research run / show / approve / prune`): scout VM, gate, approval |
 | `bench_s6.py`, `eval/` | evaluation runs over the 40 questions; `eval/answer_keys.json` + `eval/score.py` measure coverage of known facts |
 | `searxng/` | install and start scripts for the SearXNG VM |
 | `docs/` | pending work (`PENDING.md`), upgrade roadmap, to-do list, v2 plan, benchmarks |
