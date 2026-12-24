@@ -40,11 +40,11 @@ Next agent: start with [HANDOFF.md](HANDOFF.md).
 ## Tests
 
     python3 -I -B tests/test_search.py     # 174 checks (in tests/search_*_tests.py)
-    python3 -I -B tests/test_upgrades.py   # 70 checks
+    python3 -I -B tests/test_upgrades.py   # 71 checks
     python3 -I -B tests/test_redteam.py    # 6 checks
-    ./lint.sh                              # ruff (pyflakes) + shellcheck; needs both on PATH
+    ./lint.sh                              # ruff (pyflakes, syntax newer than Python 3.11) + shellcheck; needs both on PATH
 
-All four run in CI.
+All four run in CI, on Python 3.11 and 3.14.
 
 The tests need Python 3.11+ only, no other packages. `research.py` needs cachyos-replica around it (set `CACHY_REPO` if deepscout is
 not checked out at `cachyos-replica/search`).

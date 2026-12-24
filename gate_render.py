@@ -71,7 +71,9 @@ def render(res, notes, report):
     stale = res.get('stale_pages') or {}
     mc_flagged = set((res.get('minicheck') or {}).get('flagged') or [])
     mc_scores = (res.get('minicheck') or {}).get('scores') or {}
-    def conf(n): return f' ✓ also {len(cb[f"n{n["id"]}"])} other site(s)' if cb.get(f'n{n["id"]}') else ' (single source)'
+    def conf(n):
+        nid = f'n{n["id"]}'
+        return f' ✓ also {len(cb[nid])} other site(s)' if cb.get(nid) else ' (single source)'
     def old(n): return f' [old: {safe(stale[n["url"]])}]' if n['url'] in stale else ''
     def mcf(n):
         nid = f'n{n["id"]}'
