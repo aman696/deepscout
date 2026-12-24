@@ -13,6 +13,8 @@ MIN_TEXT = 200              # a page with less readable text than this counts as
 
 class LoadMixin:
     """Scout's page side: load() runs the steps above it in order."""
+    min_text = MIN_TEXT
+
     def _fetch_page(self, cand):
         """The page as text, from the site itself or the Wayback Machine: (raw, final URL, archive date); raw is None if both failed."""
         url = cand['url']; self.outcome[url] = 'skipped'
@@ -54,7 +56,7 @@ class LoadMixin:
         title = (doc.find('title').text() if doc and doc.find('title') else cand['title'])[:300]
         if archive_date: title = f'[Archived {archive_date}] {title}'[:300]
         text = doc.find('body').text('\n') if doc and doc.find('body') else (doc.text('\n') if doc else raw)
-        if doc and len(' '.join(text.split())) < MIN_TEXT:                # forums (Discourse) keep the readable page in <noscript>
+        if doc and len(' '.join(text.split())) < self.min_text:                # forums (Discourse) keep the readable page in <noscript>
             text = '\n'.join([text] + [n.text('\n') for n in doc.find_all('noscript')]).strip()
         title, text = clean_text(title), clean_text(text)
         cat = blocked(title + ' ' + text, url)                                 # scan the full page text, not just the first 20k chars
@@ -62,7 +64,7 @@ class LoadMixin:
             self.blocked_counts[cat] = self.blocked_counts.get(cat, 0) + 1
             self.outcome[cand['url']] = 'blocked'
             self.blocked_hosts.add(urlsplit(url).hostname); self.event('page_blocked', host=urlsplit(url).hostname, category=cat); return None
-        if len(' '.join(text.split())) < MIN_TEXT:
+        if len(' '.join(text.split())) < self.min_text:
             self.outcome[cand['url']] = 'could not be loaded'
             self.event('fetch_failed', url=url, why='almost no text (JavaScript-only or error page)'); return None
         return doc, title, text
