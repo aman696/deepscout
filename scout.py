@@ -161,7 +161,10 @@ class Scout(FetchMixin, SearchMixin, LoadMixin, PassageMixin, ChatMixin, StepsMi
 if __name__ == '__main__':
     job = json.loads(Path(sys.argv[1]).read_text())
     drv = job.get('driver', 'script')
-    if drv == 'agent':
+    if 'footprint' in job:
+        import footprint_scout
+        status = footprint_scout.FootprintScout(job, sys.argv[2]).run()
+    elif drv == 'agent':
         import agent_scout
         status = agent_scout.AgentScout(job, sys.argv[2]).run()
     elif drv == 'hybrid':

@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 # The content stop-list is enforced here too: the scout VM is untrusted, so its own filter is not enough.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import footprint as F                      # noqa: E402
 from gate_checks import CAPS, CTRL, HEALTH_MAX, ZW_STRIP, check_note, clean_health, clean_unread, text_problem       # noqa: E402, F401
 from gate_render import RENDER_CTRL, health_line, render, safe, safe_report, verifier_line   # noqa: E402, F401  (re-exported)
 from gate_review import cross_check, find_contradictions, find_stale, report_check, source_tag                       # noqa: E402
@@ -41,7 +42,7 @@ def _check_files(raw):
     return res
 
 
-def _read_snapshots(raw, res):
+def _read_snapshots(raw, res, footprint=None):
     """Page texts from the VM: {page_sha256: (normalised text, url)} and the texts the answer model may use."""
     snapshots = {}; page_texts = []
     for li, line in enumerate((raw / 'snapshots.jsonl').read_text('utf-8', 'replace').splitlines(), 1):
@@ -61,7 +62,7 @@ def _read_snapshots(raw, res):
             res['ok'] = False
             continue
         cat = blocked(ZW_STRIP.sub('', sn['text']), str(sn.get('url') or ''))
-        tp = text_problem(sn['text'])
+        tp = text_problem(sn['text']) or (_footprint_problem(sn['text'], str(sn.get('url') or ''), footprint) if footprint else None)
         if cat or tp:
             res['refused'].append(dict(file='snapshots.jsonl', line=li, why=f'block-list ({cat})' if cat else tp))
             continue
@@ -72,7 +73,19 @@ def _read_snapshots(raw, res):
     return snapshots, page_texts
 
 
-def _read_notes(raw, res, snapshots, has_snapshots, require_snapshots):
+def _footprint_problem(text, url, token):
+    """Footprint runs: the VM should have taken out secrets and other people already; whatever still looks like one is refused."""
+    return F.problem(text, token) or (None if F.url_ok(url, token) else 'address with a login or another person\'s data')
+
+
+def _footprint_note(n, token):
+    """A footprint note says one thing only, and its quote shows it."""
+    if n['claim'] != f'{token} is mentioned on this page' or 'translation' in n: return 'claim: not the one of a footprint run'
+    if not F.mention(token).search(n['quote']): return 'quote: does not mention the token'
+    return next((w for w in (_footprint_problem(n[k], n['url'], token) for k in ('quote', 'title')) if w), None)
+
+
+def _read_notes(raw, res, snapshots, has_snapshots, require_snapshots, footprint=None):
     """The notes that pass every check; each quote is looked up again in the page snapshot."""
     notes = []
     if isinstance(res['files'].get('dossier.jsonl'), int):
@@ -80,7 +93,7 @@ def _read_notes(raw, res, snapshots, has_snapshots, require_snapshots):
             if not line.strip(): continue
             try: n = json.loads(line)
             except ValueError: res['refused'].append(dict(file='dossier.jsonl', line=i, why='not JSON')); continue
-            why = check_note(n)
+            why = check_note(n) or (_footprint_note(n, footprint) if footprint else None)
             if not why and require_snapshots and not has_snapshots:
                 why = 'snapshots.jsonl missing — cannot re-verify quote on host'
                 res['ok'] = False
@@ -89,12 +102,12 @@ def _read_notes(raw, res, snapshots, has_snapshots, require_snapshots):
                 if snap is None: why = 'no exported page snapshot for page_sha256'
                 elif snap[1] and snap[1] != n['url']: why = 'snapshot url mismatch'
                 elif norm(n['quote']) not in snap[0]: why = 'quote not found in exported page snapshot'
-            if why: res['refused'].append(dict(file='dossier.jsonl', line=i, why=why, url=str(n.get('url', ''))[:200] if isinstance(n, dict) else ''))
+            if why: res['refused'].append(dict(file='dossier.jsonl', line=i, why=why, url=(F.safe_url(str(n.get('url', '')), footprint) if footprint else str(n.get('url', '')))[:200] if isinstance(n, dict) else ''))
             else: notes.append(n)
     return notes
 
 
-def _read_report(raw, res, notes):
+def _read_report(raw, res, notes, footprint=None):
     """The scout's report, or '' if refused; citations of notes that do not exist are removed."""
     ids = {f'n{n["id"]}' for n in notes}
     report = ''
@@ -104,6 +117,7 @@ def _read_report(raw, res, notes):
         src = next((n['url'] for n in notes if LEGAL_TERM.search(n['claim'] + ' ' + n['quote'])), '')
         cat = blocked(ZW_STRIP.sub('', report), src)
         p = text_problem(report) or (f'block-list ({cat})' if cat else None)
+        if footprint: p = p or F.problem(re.sub(r'\[n\d+\]', '', report), footprint)
         if p:
             res['refused'].append(dict(file='report.md', why=p))
             res['ok'] = False
@@ -155,11 +169,11 @@ def _read_pages(raw, res):
     return pages_meta
 
 
-def _add_titles(page_texts, pages_meta):
+def _add_titles(page_texts, pages_meta, footprint=None):
     """The page's own title, only for the list the user sees; it passes the same checks as the text."""
     for p in page_texts:
         t = pages_meta.get(p['url'], {}).get('title')
-        if not isinstance(t, str) or not t.strip() or len(t) > CAPS['title']: continue
+        if not isinstance(t, str) or not t.strip() or len(t) > CAPS['title'] or (footprint and F.problem(t, footprint)): continue
         if not text_problem(t) and not blocked(ZW_STRIP.sub('', t), p['url']): p['title'] = RENDER_CTRL.sub('', t).strip()
 
 
@@ -179,14 +193,16 @@ def _write_clean(out, res, notes, report, page_texts):
     (out.parent / 'gate.md').write_text(render(res, notes, report))
 
 
-def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_scorer=None):
+def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_scorer=None, footprint=None):
+    """footprint: the token of a footprint run, from the host; its notes and texts are checked for leaked data as well."""
+    if footprint is not None and not F.token_kind(footprint): raise ValueError('footprint: bad token')
     raw = Path(raw); out = Path(out or raw.parent / 'clean')
     res = _check_files(raw)
     snapshots = {}; page_texts = []
     has_snapshots = isinstance(res['files'].get('snapshots.jsonl'), int)
-    if has_snapshots: snapshots, page_texts = _read_snapshots(raw, res)
-    notes = _read_notes(raw, res, snapshots, has_snapshots, require_snapshots)
-    report = _read_report(raw, res, notes)
+    if has_snapshots: snapshots, page_texts = _read_snapshots(raw, res, footprint)
+    notes = _read_notes(raw, res, snapshots, has_snapshots, require_snapshots, footprint)
+    report = _read_report(raw, res, notes, footprint)
     run = _read_run(raw, res)
     if isinstance(run.get('notes'), int) and not isinstance(run.get('notes'), bool) and run['notes'] > 0 and not notes:
         res['refused'].append(dict(file='dossier.jsonl', why='run.json claims notes > 0 but no valid notes remain'))
@@ -196,7 +212,7 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
         res['ok'] = False
     pages_meta = _read_pages(raw, res)
     stale_pages = find_stale(notes, pages_meta)
-    _add_titles(page_texts, pages_meta)
+    _add_titles(page_texts, pages_meta, footprint)
     mc_res = None
     if minicheck or minicheck_scorer is not None:
         import verifier as V
@@ -205,6 +221,7 @@ def gate(raw, out=None, require_snapshots=True, minicheck=False, minicheck_score
     tags = {urlsplit(n['url']).hostname: source_tag(n['url'], n['label']) for n in notes}
     confirmed = cross_check(notes)
     res['unread'] = clean_unread(run.get('unread'))
+    if footprint: res['unread'] = [u for u in res['unread'] if not _footprint_problem(u['title'], u['url'], footprint)]
     res['engine_health'] = clean_health(run.get('engine_health'))
     contradictions = find_contradictions(notes)
     checks = report_check(report, notes, run.get('question', '')) if report else []
