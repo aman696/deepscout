@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 # The content stop-list is enforced here too: the scout VM is untrusted, so its own filter is not enough.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gate_checks import CAPS, CTRL, HEALTH_MAX, ZW_STRIP, check_note, clean_health, clean_unread, text_problem       # noqa: E402, F401
-from gate_render import RENDER_CTRL, health_line, render, safe, safe_report             # noqa: E402, F401  (re-exported)
+from gate_render import RENDER_CTRL, health_line, render, safe, safe_report, verifier_line   # noqa: E402, F401  (re-exported)
 from gate_review import cross_check, find_contradictions, find_stale, report_check, source_tag                       # noqa: E402
 from pagetext import norm                  # noqa: E402
 from stoplist import LEGAL_TERM, blocked   # noqa: E402  (host copies of stoplist.py and blocklist.txt, not the VM's)

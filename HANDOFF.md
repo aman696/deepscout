@@ -63,6 +63,7 @@ deep = 4 rounds, 12 web + 8 onion queries, 60 pages, 45 min.
 | `searxng/` | SearXNG VM install/start (it runs on WARP; the scout reaches it as `searxng.cachy:80`) |
 | `tests/test_search.py` | runs `search_*_tests.py`: 174 checks, no network, no VM; `python3 -I -B tests/test_search.py`. `search_staging_tests.py` runs the scout from exactly the staged files |
 | `tests/test_upgrades.py` | 71 checks for the Search+ upgrades, gate hardening, paths and engine health |
+| `tests/test_redteam.py` | 16 checks: hostile exports, and every way the MiniCheck verifier can fail |
 | `lint.sh` | ruff (pyflakes, and syntax newer than Python 3.11) + shellcheck; runs in CI with the test files, on Python 3.11 and 3.14 |
 
 ## Engines

@@ -4,7 +4,7 @@ Design rules:
 - Always runs on the HOST (never staged into the scout VM, keeps GPU free by defaulting to CPU).
 - Verifies SHA-256 of every pinned file against deps/deps.lock BEFORE loading weights.
 - Strictly local_files_only=True and trust_remote_code=False (never downloads or runs model repo code).
-- Degrades cleanly with status='skipped' when torch/transformers are unavailable in this Python env.
+- Never stops the gate: status='skipped' without torch/transformers, 'error' for anything else; then no note counts as checked.
 """
 import hashlib, json, os, subprocess as sp, sys
 from pathlib import Path
@@ -14,6 +14,7 @@ DEFAULT_DEPS_LOCK = HERE / 'deps' / 'deps.lock'
 DEFAULT_MODEL_DIR = Path(os.environ.get('DEEPSCOUT_MINICHECK_DIR') or Path(os.environ.get('DEEPSCOUT_DEPS') or '/mnt/shared/AI/vm/deepscout-deps') / 'models' / 'minicheck-ft5')
 LOCK_PREFIX = 'models/minicheck-ft5/'
 THRESHOLD = 0.5
+SCORE_TIMEOUT = 300   # seconds for all notes of one run
 CANDIDATE_PYTHONS = (
     os.environ.get('MINICHECK_PYTHON', ''),
     str(Path.home() / 'minicheck-env' / 'bin' / 'python'),
@@ -75,7 +76,8 @@ def _default_hf_scorer(pairs, model_dir, device='cpu', max_length=1024):
     from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
     tok = AutoTokenizer.from_pretrained(str(model_dir), local_files_only=True, trust_remote_code=False)
-    model = AutoModelForSeq2SeqLM.from_pretrained(str(model_dir), local_files_only=True, trust_remote_code=False)
+    model = AutoModelForSeq2SeqLM.from_pretrained(str(model_dir), local_files_only=True, trust_remote_code=False,
+                                                  weights_only=True)   # pytorch_model.bin is a pickle file: load tensors only
     model.to(device).eval()
     yes_id = tok.encode('1', add_special_tokens=False)[0]
     no_id = tok.encode('0', add_special_tokens=False)[0]
@@ -95,51 +97,61 @@ def _default_hf_scorer(pairs, model_dir, device='cpu', max_length=1024):
     return scores
 
 
+class NoRuntime(Exception):
+    """No Python with torch, transformers and sentencepiece."""
+
+
+def _score_in_ml_python(pairs, model_dir, device):
+    """Run this file with the Python that has torch; returns its parsed answer, not yet checked."""
+    alt = _find_ml_python()
+    if not alt: raise NoRuntime
+    env = dict(os.environ, HF_HUB_OFFLINE='1')
+    if device == 'cpu': env['CUDA_VISIBLE_DEVICES'] = ''
+    try:
+        proc = sp.run([alt, '-I', '-B', str(Path(__file__).resolve()), '--score-stdin', str(model_dir), device],
+                      input=json.dumps(pairs), text=True, capture_output=True, timeout=SCORE_TIMEOUT, env=env)
+    except sp.TimeoutExpired:
+        raise RuntimeError(f'no answer within {SCORE_TIMEOUT} s') from None
+    if proc.returncode:
+        last = (proc.stderr.strip().splitlines() or ['no message'])[-1]
+        if last.startswith(('ModuleNotFoundError', 'ImportError')): raise NoRuntime
+        raise RuntimeError(f'{alt} ended with code {proc.returncode}: {last}')
+    try: return json.loads(proc.stdout)
+    except ValueError: raise RuntimeError('broken answer: not JSON') from None
+
+
+def _checked_scores(raw, n):
+    """n numbers from 0 to 1, or an error. NaN is refused here: it is not below any threshold, so it would pass as supported."""
+    if not isinstance(raw, list) or len(raw) != n: raise RuntimeError(f'broken answer: not a list of {n} score(s)')
+    if not all(type(x) in (int, float) and 0 <= x <= 1 for x in raw): raise RuntimeError('broken answer: a score is not a number from 0 to 1')
+    return [round(float(x), 4) for x in raw]
+
+
 def verify_notes(notes, model_dir=DEFAULT_MODEL_DIR, deps_lock=DEFAULT_DEPS_LOCK, device='cpu', threshold=THRESHOLD, scorer=None):
-    """Verify note dicts [(quote, claim)] independently.
+    """Verify note dicts [(quote, claim)] independently. Never raises: a problem gives 'skipped' or 'error', without scores.
 
     Returns dict: {status: 'ok'|'skipped'|'error', threshold, flagged: [note_id...], scores: {'n1': float}, reason: str}
     """
-    if not notes:
-        return {'status': 'ok', 'backend': 'minicheck-ft5', 'threshold': threshold, 'flagged': [], 'scores': {}, 'reason': 'no notes'}
+    def result(status, reason='', flagged=(), scores=None):
+        return {'status': status, 'backend': 'minicheck-ft5', 'threshold': threshold, 'flagged': list(flagged), 'scores': scores or {}, 'reason': reason}
+    if not notes: return result('ok', 'no notes')
     pairs = [(n.get('quote', ''), n.get('claim', '')) for n in notes]
-    if scorer is None:
-        ok_h, why = verify_model_hashes(model_dir, deps_lock)
-        if not ok_h:
-            return {'status': 'error', 'backend': 'minicheck-ft5', 'threshold': threshold, 'flagged': [], 'scores': {}, 'reason': why}
-        try:
-            raw_scores = _default_hf_scorer(pairs, model_dir, device=device)
-        except ImportError as e:
-            alt = _find_ml_python()
-            if alt and Path(alt).resolve() != Path(sys.executable).resolve():
-                try:
-                    proc = sp.run(
-                        [alt, '-I', '-B', str(Path(__file__).resolve()), '--score-stdin', str(model_dir), device],
-                        input=json.dumps(pairs), text=True, capture_output=True, timeout=300, check=True,
-                    )
-                    raw_scores = json.loads(proc.stdout)
-                except Exception as sub_e:
-                    return {'status': 'error', 'backend': 'minicheck-ft5', 'threshold': threshold, 'flagged': [], 'scores': {},
-                            'reason': f'subprocess ({alt}) failed: {type(sub_e).__name__}: {str(sub_e)[:180]}'}
-            else:
-                return {'status': 'skipped', 'backend': 'minicheck-ft5', 'threshold': threshold, 'flagged': [], 'scores': {},
-                        'reason': f'missing ML runtime ({e.name}); set MINICHECK_PYTHON to a venv with torch+transformers+sentencepiece'}
-        except Exception as e:
-            return {'status': 'error', 'backend': 'minicheck-ft5', 'threshold': threshold, 'flagged': [], 'scores': {},
-                    'reason': f'{type(e).__name__}: {str(e)[:200]}'}
-    else:
-        raw_scores = list(scorer(pairs))
-    if len(raw_scores) != len(notes):
-        return {'status': 'error', 'backend': 'minicheck-ft5', 'threshold': threshold, 'flagged': [], 'scores': {},
-                'reason': f'score count mismatch: got {len(raw_scores)} for {len(notes)} notes'}
-    scores, flagged = {}, []
-    for n, sc in zip(notes, raw_scores):
-        sc_f = round(float(sc), 4)
-        nid = f'n{n["id"]}'
-        scores[nid] = sc_f
-        if sc_f < threshold:
-            flagged.append(nid)
-    return {'status': 'ok', 'backend': 'minicheck-ft5', 'threshold': threshold, 'flagged': flagged, 'scores': scores, 'reason': ''}
+    try:
+        if scorer is not None: raw = scorer(pairs)
+        else:
+            ok_h, why = verify_model_hashes(model_dir, deps_lock)
+            if not ok_h: return result('error', why)
+            try: raw = _default_hf_scorer(pairs, model_dir, device=device)
+            except ImportError: raw = _score_in_ml_python(pairs, model_dir, device)
+        scores = {}
+        for n, sc in zip(notes, _checked_scores(raw, len(notes))):
+            nid = f'n{n["id"]}'
+            scores[nid] = min(sc, scores.get(nid, 1.0))   # an id used twice must not hide the lower score
+    except NoRuntime:
+        return result('skipped', 'missing ML runtime; set MINICHECK_PYTHON to the Python of a venv with torch, transformers and sentencepiece')
+    except Exception as e:
+        return result('error', ' '.join((str(e) if type(e) is RuntimeError else f'{type(e).__name__}: {e}').split())[:250])
+    return result('ok', flagged=[nid for nid, sc in scores.items() if sc < threshold], scores=scores)
 
 
 if __name__ == '__main__' and len(sys.argv) >= 2 and sys.argv[1] == '--score-stdin':

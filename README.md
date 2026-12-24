@@ -41,7 +41,7 @@ Next agent: start with [HANDOFF.md](HANDOFF.md).
 
     python3 -I -B tests/test_search.py     # 174 checks (in tests/search_*_tests.py)
     python3 -I -B tests/test_upgrades.py   # 71 checks
-    python3 -I -B tests/test_redteam.py    # 6 checks
+    python3 -I -B tests/test_redteam.py    # 16 checks
     ./lint.sh                              # ruff (pyflakes, syntax newer than Python 3.11) + shellcheck; needs both on PATH
 
 All four run in CI, on Python 3.11 and 3.14.

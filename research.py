@@ -189,9 +189,10 @@ def run(a):
     res = G.gate(job / 'export' / 'out', job / 'clean', require_snapshots=not getattr(a, 'no_export_snapshots', False),
                  minicheck=getattr(a, 'minicheck', False))
     if G.health_line(res['engine_health']): print(f'cachy-research: {G.health_line(res["engine_health"])}', file=sys.stderr)
+    if res['minicheck']: print(f'cachy-research: {G.verifier_line(res["minicheck"])}', file=sys.stderr)
     res['wall_s'] = round(time.monotonic() - t0, 1)
     (job / 'gate.json').write_text(json.dumps(res, indent=1))
-    print(f'{a.name}: gate {"OK" if res["ok"] else "PROBLEMS"}; {res["notes"]} verified note(s) from {len(res["sites"])} site(s); '
+    print(f'{a.name}: gate {"OK" if res["ok"] else "PROBLEMS"}; {res["notes"]} note(s) kept from {len(res["sites"])} site(s); '
           f'{res["refused_notes"]} refused; {res["wall_s"]} s. Review: {job / "gate.md"}; then: cachy-research approve {a.name}')
     return res
 

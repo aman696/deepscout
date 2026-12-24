@@ -14,6 +14,13 @@ def health_line(h):
     return 'engines: ' + '; '.join(parts) if parts else ''
 
 
+def verifier_line(mc, esc=str):
+    """One line on what the independent verifier did, from verify_notes() output; a failure never reads like a result."""
+    name = 'Independent verifier (MiniCheck-FT5)'
+    if mc['status'] == 'ok': return f'{name}: {len(mc["flagged"])} flagged below {mc["threshold"]}'
+    return f'{name}: {mc["status"]} ({esc(mc["reason"])}); it checked no notes'
+
+
 def _defang_urls(t):
     t = re.sub(r'(?<![A-Za-z0-9])(https?)://', r'\1\\://', t, flags=re.I)
     return re.sub(r'(?<![A-Za-z0-9])www\.', r'www\\.', t, flags=re.I)
@@ -53,12 +60,7 @@ def render(res, notes, report):
         tm = r['timing']
         L.append(f'- Time: Qwen {safe(tm.get("model_s"))} s, waiting for the network {safe(tm.get("net_wait_s"))} s, other {safe(tm.get("other_s"))} s; extras {safe(r.get("extras"))}; pages cleaned {safe(r.get("pages_cleaned"))}')
     if res.get('stale_pages'): L.append(f'- Stale pages (>{STALE_YEARS}y old): {len(res["stale_pages"])}')
-    mc = res.get('minicheck')
-    if isinstance(mc, dict):
-        if mc.get('status') == 'ok':
-            L.append(f'- Independent verifier (MiniCheck-FT5): {len(mc.get("flagged", []))} flagged below {mc.get("threshold")}')
-        else:
-            L.append(f'- Independent verifier (MiniCheck-FT5): {safe(mc.get("status"))} ({safe(mc.get("reason"))})')
+    if res.get('minicheck'): L.append('- ' + verifier_line(res['minicheck'], safe))
     if res['notes']: L.append(f'- Facts confirmed by 2+ sites: {res["multi_source_notes"]} of {res["notes"]} notes (the rest are single-source)')
     if res.get('contradictions'): L.append(f'- Possible contradictions: {len(res["contradictions"])} pair(s) (see below)')
     if res['report_check']: L.append(f'- Report check: {len(res["report_check"])} sentence(s) to look at (see below)')
